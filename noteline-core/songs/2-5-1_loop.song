@@ -1,0 +1,133 @@
+tracker 1
+tk 63000
+bpm 92
+loop 0 2
+seq 0 1 2
+track 0 0 0 sound bass name BASS
+track 0 0 1 sound synth name PAD-1
+track 0 0 1 sound synth name PAD-2
+track 0 0 1 sound synth name PAD-3
+track 0 0 1 sound synth name PAD-4
+track 9 0 9 sound drums name BEAT
+track 9 0 9 sound drums name HAT
+set 0 bass.attack 8
+set 0 bass.preset 6
+set 0 bass.release 120
+set 0 bass.square 35
+set 0 bass.sustain 100
+set 0 bass.volume 0
+set 1 synth.preset 49
+set 1 synth.volume 0.5
+set 9 drums.hat_decay 90
+set 9 drums.hat_level 10
+set 9 drums.kick_punch 60
+set 9 drums.reverb 45
+set 9 drums.snare_decay 80
+set 9 drums.snare_snap 55
+set 9 drums.tone 7000
+set 9 drums.volume -7
+pattern
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 38 80 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 53 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 57 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 60 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 64 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 80 6.25 0
+note 4 38 76 6.25 0
+note 8 36 76 6.25 0
+note 12 38 76 6.25 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 43 64 6.25 0
+note 2 43 46 6.25 0
+note 4 43 64 6.25 0
+note 6 43 46 6.25 0
+note 8 43 64 6.25 0
+note 10 43 46 6.25 0
+note 12 43 64 6.25 0
+note 14 43 46 6.25 0
+pattern
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 31 80 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 53 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 57 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 59 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 64 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 80 6.25 0
+note 4 38 76 6.25 0
+note 8 36 76 6.25 0
+note 12 38 76 6.25 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 43 64 6.25 0
+note 2 43 46 6.25 0
+note 4 43 64 6.25 0
+note 6 43 46 6.25 0
+note 8 43 64 6.25 0
+note 10 43 46 6.25 0
+note 12 43 64 6.25 0
+note 14 43 46 6.25 0
+pattern
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 80 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 52 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 55 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 59 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 62 70 100 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 80 6.25 0
+note 4 38 76 6.25 0
+note 8 36 76 6.25 0
+note 12 38 76 6.25 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 43 64 6.25 0
+note 2 43 46 6.25 0
+note 4 43 64 6.25 0
+note 6 43 46 6.25 0
+note 8 43 64 6.25 0
+note 10 43 46 6.25 0
+note 12 43 64 6.25 0
+note 14 43 46 6.25 0

@@ -1,0 +1,29 @@
+Mix	0	1	0.665	0	0	50	
+Gravity	0	1	0.5609756	0	0	12	
+Size	0	1	0.7692308	0	0	90	
+Predelay	0	1	0	0	0	None	
+Low Level	0	1	0.5	0	0	0	
+Hi Level	0	1	0.5	0	0	0	
+Mod Depth	0	1	0.43	0	0	43	
+Mod Rate	0	1	0.58	0	0	58	
+Feedback	0	1	0	0	0	0	
+Resonance	0	1	0	0	0	0	
+In Level	-60	12	0	1	0	0 dB	
+Out Level	-60	12	0	1	0	0 dB	
+TempoSync	0	2	0	1	0	Off	
+Tempo	0	1	0.33333334	0	0	N/A	
+Kill	0	1	0	2	0	Off	
+Freeze	0	1	0	2	0	Off	
+Legacy (Unused)	0	1	0.5	0	0	N/A	
+Legacy (Unused)	0	1	0.5609756	0	0	N/A	
+Legacy (Unused)	0	1	0.7692308	0	0	N/A	
+Legacy (Unused)	0	1	0	0	0	N/A	
+Legacy (Unused)	0	1	0.45	0	0	N/A	
+Legacy (Unused)	0	1	0.5	0	0	N/A	
+Legacy (Unused)	0	1	0.43	0	0	N/A	
+Legacy (Unused)	0	1	0.58	0	0	N/A	
+Legacy (Unused)	0	1	0	0	0	N/A	
+Legacy (Unused)	0	1	0	0	0	N/A	
+Mix Lock Enable	0	1	0	2	0	Off	
+HotSwitch	0	1	0	2	0	Off	
+Ribbon Controller	0	1	0.5	0	0	50	

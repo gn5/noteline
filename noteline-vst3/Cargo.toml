@@ -1,0 +1,20 @@
+[package]
+name = "noteline-vst3"
+version = "0.1.0"
+edition = "2021"
+description = "The tracker as a VST3 plugin: same screen and keys, MIDI out, tempo and transport from the host. No dependencies besides noteline-core (the VST3 interfaces are written by hand)."
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]  # rlib: for examples/window_check.rs
+
+[dependencies]
+noteline-core = { path = "../noteline-core" }
+noteline-mac = { path = "../noteline-mac" }   # the NSView (no crates either)
+noteline-synth = { path = "../noteline-synth", optional = true }   # the built-in sounds
+
+[features]
+# The built-in sounds (lead, guitar, bass, drums) in the plugin's audio output. Without it
+# (--no-default-features) the plugin is MIDI only, as before.
+default = ["sound"]
+sound = ["dep:noteline-synth"]

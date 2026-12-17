@@ -1,0 +1,40 @@
+tracker 1
+tk 63000
+bpm 76
+loop 0 0
+seq 0
+track 0 1 0 name LEFT
+track 0 1 0 name CHORD
+track 0 1 0 name CHORD
+track 0 1 0 name MELODY
+plugin 0 aumu:Pt9q:Mdrt Pianoteq 9
+plugpreset 0 0 7
+plugin 0 aufx:sMas:oDin ValhallaSupermassive
+plugparam 0 1 0.35 Mix
+plugparam 0 1 0.6 Feedback
+plugparam 0 1 0.1 LowCut
+plugparam 0 1 0.65 HighCut
+pattern
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 41 67 25 0
+note 4 48 47 25 0
+note 8 36 67 25 0
+note 12 43 47 25 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 57 49 50 0
+note 8 55 49 50 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 64 46 50 0
+note 8 62 46 50 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 72 63 19 0
+note 3 76 55 19 0.08
+note 6 81 58 13 0
+note 8 79 68 25 0
+note 12 76 50 13 0
+note 14 74 46 13 0

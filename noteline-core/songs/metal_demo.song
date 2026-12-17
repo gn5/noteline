@@ -1,0 +1,94 @@
+tracker 1
+tk 63000
+bpm 140
+loop -
+seq 0
+track 9 0 9 sound drums
+track 9 0 9 sound drums
+track 9 0 9 sound drums
+track 1 4 0 sound guitar
+track 1 4 0 sound guitar
+track 1 4 1 sound bass
+track 1 4 2 sound lead
+pattern
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 94 6 0
+note 2 36 79 6 0
+note 3 36 79 6 0
+note 4 36 94 6 0
+note 6 36 79 6 0
+note 7 36 79 6 0
+note 8 36 94 6 0
+note 10 36 79 6 0
+note 11 36 79 6 0
+note 12 36 94 6 0
+note 14 36 79 6 0
+note 15 36 79 6 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 4 38 93 6 0
+note 12 38 93 6 0
+note 15 38 47 6 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 47 91 25 0
+note 2 43 55 6 0
+note 4 43 76 6 0
+note 6 43 55 6 0
+note 8 43 76 6 0
+note 10 43 55 6 0
+note 12 43 76 6 0
+note 14 43 55 6 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 36 94 11 0
+note 2 36 79 5 0
+note 3 36 79 5 0
+note 4 36 94 11 0
+note 6 36 79 5 0
+note 7 36 79 5 0
+note 8 39 94 11 0
+note 10 39 79 5 0
+note 11 39 79 5 0
+note 12 41 94 11 0
+note 14 41 79 5 0
+note 15 41 79 5 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+link 0 16
+note 0 43 94 11 0
+note 2 43 79 5 0
+note 3 43 79 5 0
+note 4 43 94 11 0
+note 6 43 79 5 0
+note 7 43 79 5 0
+note 8 46 94 11 0
+note 10 46 79 5 0
+note 11 46 79 5 0
+note 12 48 94 11 0
+note 14 48 79 5 0
+note 15 48 79 5 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 24 87 11 0
+note 2 24 87 5 0
+note 3 24 87 5 0
+note 4 24 87 11 0
+note 6 24 87 5 0
+note 7 24 87 5 0
+note 8 27 87 11 0
+note 10 27 87 5 0
+note 11 27 87 5 0
+note 12 29 87 11 0
+note 14 29 87 5 0
+note 15 29 87 5 0
+voice
+rows 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+note 0 72 87 25 0
+note 4 70 75 13 0
+note 6 67 75 13 0
+note 8 68 83 19 0
+note 11 67 67 6 0
+note 12 63 79 13 0
+note 14 62 71 13 0

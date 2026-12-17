@@ -1,0 +1,15 @@
+Noteline is free and is not signed by Apple, so macOS asks once before opening it.
+
+The app
+  1. Unzip it and drag Noteline into Applications.
+  2. Open it. macOS says it cannot verify it: click Done.
+  3. System Settings > Privacy & Security, scroll down, click "Open Anyway" next to Noteline, and confirm.
+  From then on it opens like any other app.
+  Or instead of 2 and 3, in Terminal:  xattr -dr com.apple.quarantine /Applications/Noteline.app
+
+The VST3 plugin
+  1. Unzip it into ~/Library/Audio/Plug-Ins/VST3 (in Finder: Go > Go to Folder…, paste that path).
+  2. In Terminal:  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Noteline.vst3
+  3. Rescan plugins in your host (Renoise: Preferences > Plug-ins).
+
+Connect an Xbox controller (Bluetooth) and play; press / in Noteline for the keys. https://github.com/gn5/noteline

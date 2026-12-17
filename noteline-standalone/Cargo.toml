@@ -1,0 +1,22 @@
+[package]
+name = "noteline-standalone"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone tracker for macOS: a window, the keyboard, and a virtual MIDI output port."
+license = "MIT"
+
+[[bin]]
+name = "noteline"
+path = "src/main.rs"
+
+[dependencies]
+noteline-core = { path = "../noteline-core" }
+noteline-mac = { path = "../noteline-mac" }   # the window and keyboard (same view as the plugin's)
+midir = "0.10"    # MIDI in (CoreMIDI on macOS); MIDI out is CoreMIDI called directly (midiout.rs), for time stamps
+noteline-synth = { path = "../noteline-synth", optional = true }   # the built-in sounds
+
+[features]
+# The built-in sounds (lead, guitar, bass, drums) out of the Mac's audio output. Without it
+# (--no-default-features) the app is MIDI only, as before.
+default = ["sound"]
+sound = ["dep:noteline-synth"]

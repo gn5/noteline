@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["noteline-core", "noteline-mac", "noteline-standalone", "noteline-synth", "noteline-vst3"]
+
+[profile.release]
+opt-level = 3
+
+# The tests draw whole screens, render audio and press random keys: optimized they take a minute instead of ten. The
+# checks of a debug build (debug_assert, overflow) stay on.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

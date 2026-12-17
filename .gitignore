@@ -1,0 +1,16 @@
+# builds
+/target
+/Noteline.app
+/Tracker.app
+*.vst3
+# songs, exports and autosave never go in the repo (they live in ~/Documents/Noteline anyway)
+*.song
+*.song-tmp
+*.mid
+.session*
+# macOS
+.DS_Store
+
+# the demo songs built into the program (include_str!)
+!noteline-core/songs/*.song
+/dist

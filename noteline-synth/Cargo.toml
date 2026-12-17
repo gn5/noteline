@@ -1,0 +1,9 @@
+[package]
+name = "noteline-synth"
+version = "0.1.0"
+edition = "2021"
+description = "The tracker's built-in sounds (optional): synthesized lead, guitar, bass and drums, distortion and delay per channel, a global reverb. Plays MIDI messages; no crates besides noteline-core."
+license = "MIT"
+
+[dependencies]
+noteline-core = { path = "../noteline-core" }   # only to read which sound each column uses

@@ -1,0 +1,4 @@
+# Everything cargo runs here (tests, fuzzers, examples, cargo run) keeps its songs in target/test-songs,
+# never in ~/Documents/Noteline. The app opened by ./run-mac.sh and the plugin in a host use the real folder.
+[env]
+NOTELINE_LIBRARY = { value = "target/test-songs/default", relative = true }

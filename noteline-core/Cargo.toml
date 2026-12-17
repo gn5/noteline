@@ -1,0 +1,8 @@
+[package]
+name = "noteline-core"
+version = "0.1.0"
+edition = "2021"
+description = "Song model, keyboard editing, MIDI scheduling and software rendering for the tracker. No dependencies."
+license = "MIT"
+
+[dependencies]

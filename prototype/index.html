@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noteline – one-bar navigation prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;outline:none}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Noteline. Keyboard only: arrows move, X adds, H shows help."></canvas>
+<script>
+(() => {
+'use strict';
+// ---------- constants ----------
+const W = 960, H = 720, STEPS = 16, TOP = 75, SP = 30, BAR_PX = STEPS * SP, BOTTOM = TOP + BAR_PX;
+const VX = [270, 420, 570];          // x of each voice's timeline (the 16 dots)
+const RX = 28;
+const TRACK_COL = ['#5aa9ff', '#ff6fae', '#a6e05a'];   // one colour per track: blue, pink, lime                       // row column starts this far right of the timeline
+const COL = { text:'#ededed', dim:'#9a9a9a', faint:'#3d3d3d', cyan:'#35d0d0', loop:'#5fbf7a',
+  len:'#d98a3a', velOn:'#e6e6e6', velMiss:'#c8443c', oct:'#b49cf0', link:'#cfcfcf', linkDim:'#4a4a4a',
+  beat1:'#f2f2f2', half:'#e0483e', quarter:'#e8c547', eighth:'#6a6a6a', sixteenth:'#3a3a3a' };
+const FONT = '"JetBrains Mono", ui-monospace, Menlo, monospace';
+const NAMES = ['1','2b','2','3b','3','4','5b','5','6b','6','7b','7'];
+const ROOTS = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+const NATURAL = [0,2,4,5,7,9,11];
+const SCALES = [
+  ['major',[0,2,4,5,7,9,11]], ['minor',[0,2,3,5,7,8,10]], ['dorian',[0,2,3,5,7,9,10]],
+  ['phrygian',[0,1,3,5,7,8,10]], ['lydian',[0,2,4,6,7,9,11]], ['mixolyd',[0,2,4,5,7,9,10]],
+  ['locrian',[0,1,3,5,6,8,10]], ['maj pent',[0,2,4,7,9]], ['min pent',[0,3,5,7,10]],
+  ['chromatic',[0,1,2,3,4,5,6,7,8,9,10,11]] ];
+const DEFAULT_NOTE = { midi: 60, vel: 80, len: 6, off: 0 };
+const MAX_PAT = 99, SEQ_ROWS = 15, SEQ_SP = 22, SEQ_X = 24;
+const NUDGE_SMALL = 0.05, NUDGE_BIG = 0.25, NUDGE_MAX = 0.5;   // in 16th steps
+
+// ---------- state ----------
+// Time is measured in 16th steps (0..16 per bar). Each voice of a pattern has its own list of
+// rows (cursor stops). By default the rows are the 16 steps; splitting replaces some with n equal rows.
+const K = t => t.toFixed(4);
+const mk = (pc, oct, steps, vel127, off = 0) => ({ midi: (oct + 1) * 12 + pc, vel: Math.round(vel127 / 127 * 100), len: Math.round(steps * 6.25), off });
+const grid = () => Array.from({ length: STEPS }, (_, i) => i);
+const voiceFrom = (byStep, extra = {}) => ({ rows: grid(), splits: [], notes: Object.fromEntries(Object.entries(byStep).map(([s, n]) => [K(+s), n])), ...extra });
+const tracks = [ { scale: 0, root: 0 }, { scale: 0, root: 0 }, { scale: 2, root: 0 } ];
+const emptyPattern = () => tracks.map(() => voiceFrom({}));
+const clonePattern = p => JSON.parse(JSON.stringify(p));
+
+// pattern 00: the melody's last beat is a triplet, and the middle voice's beat 3 is nudged late
+const p0melody = voiceFrom({ 0:mk(0,5,3,127), 4:mk(7,5,2,84), 6:mk(4,5,1,52), 8:mk(0,6,2,104), 10:mk(3,5,2,64) });
+p0melody.rows = [...grid().slice(0, 12), 12, 12 + 4 / 3, 12 + 8 / 3];
+p0melody.splits = [{ t0: 12, t1: 16, n: 3 }];
+p0melody.notes[K(12)] = mk(9,5,1.33,112); p0melody.notes[K(12 + 4 / 3)] = mk(7,5,1.33,80); p0melody.notes[K(12 + 8 / 3)] = mk(4,5,1.33,60);
+const patterns = [
+  [ p0melody,
+    voiceFrom({ 0:mk(4,4,8,92), 8:mk(5,4,4,70,0.15), 12:mk(4,4,4,58) }),
+    voiceFrom({ 0:mk(7,3,6,96), 8:mk(9,3,3,72), 12:mk(10,2,4,30) }) ],
+  [ voiceFrom({ 0:mk(9,5,2,120), 2:mk(7,5,2,70), 4:mk(5,5,4,90), 8:mk(4,5,2,100), 10:mk(2,5,2,60), 12:mk(0,5,4,110) }),
+    voiceFrom({ 0:mk(5,4,8,88), 8:mk(7,4,8,76) }),
+    voiceFrom({ 0:mk(5,3,6,96), 8:mk(7,3,6,80) }) ],
+];
+const seq = [0, 1, 0, 1];
+let loop = null;                         // {start, end} inclusive, slot indexes
+const cur = { v: 0, s: 10 };             // pattern cursor: voice, row index
+let patAnchor = null;                    // anchor for a row selection
+let focus = 'pat';                       // 'pat' | 'seq'
+let seqCur = 0, seqAnchor = null;
+let helpOpen = false, focused = true, follow = true;
+const PLAY_MODES = ['bar', 'loop', 'pre-bar', 'pre-cursor'];
+let playMode = 0, preBeats = 1;
+let seqField = null;                    // null | 'mode' | 'beats': the PLAY settings under the sequence
+const held = new Set();
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const pcOf = m => ((m % 12) + 12) % 12;
+const octOf = m => Math.floor(m / 12) - 1;
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+const viewPat = () => patterns[seq[Math.min(seqCur, seq.length - 1)]];
+const vd = vi => viewPat()[vi];
+const rowT = (vi, r) => vd(vi).rows[r];
+const rowEnd = (V, r) => r + 1 < V.rows.length ? V.rows[r + 1] : STEPS;
+const noteAt = () => vd(cur.v).notes[K(rowT(cur.v, cur.s))];
+const selRange = () => seqAnchor === null ? [seqCur, seqCur] : [Math.min(seqAnchor, seqCur), Math.max(seqAnchor, seqCur)];
+const rowSel = () => patAnchor === null ? [cur.s, cur.s] : [Math.min(patAnchor, cur.s), Math.max(patAnchor, cur.s)];
+
+function ensurePattern(i) { while (patterns.length <= i) patterns.push(emptyPattern()); }
+function copySource(vi, r) {
+  const V = vd(vi);
+  for (let i = r - 1; i >= 0; i--) { const n = V.notes[K(V.rows[i])]; if (n) return n; }
+  for (let i = r + 1; i < V.rows.length; i++) { const n = V.notes[K(V.rows[i])]; if (n) return n; }
+  return DEFAULT_NOTE;
+}
+function insertNote() {
+  const V = vd(cur.v), key = K(V.rows[cur.s]);
+  if (!V.notes[key]) V.notes[key] = { ...copySource(cur.v, cur.s), off: 0 };
+  return V.notes[key];
+}
+function deleteNote() { const V = vd(cur.v); delete V.notes[K(V.rows[cur.s])]; }
+function scaleStep(midi, dir) {
+  const t = tracks[cur.v], set = SCALES[t.scale][1].map(x => (x + t.root) % 12);
+  let m = midi;
+  for (let i = 0; i < 24; i++) { m += dir; if (set.includes(pcOf(m))) break; }
+  return clamp(m, 0, 127);
+}
+// Replace rows a..b of the current voice with n equal rows (n = 0: back to the plain 16th grid).
+function resplit(a, b, n) {
+  const V = vd(cur.v), t0 = V.rows[a], t1 = rowEnd(V, b);
+  let times;
+  if (n === 0) {
+    times = [];
+    if (!near(t0, Math.round(t0)) ) times.push(t0);
+    for (let s = Math.ceil(t0 - 1e-6); s < t1 - 1e-6; s++) times.push(s);
+  } else times = Array.from({ length: n }, (_, i) => t0 + i * (t1 - t0) / n);
+  // move the notes of the region onto the nearest new row
+  const moved = Object.entries(V.notes).filter(([k]) => +k >= t0 - 1e-6 && +k < t1 - 1e-6);
+  moved.forEach(([k]) => delete V.notes[k]);
+  moved.forEach(([k, note]) => {
+    const best = times.reduce((p, t) => Math.abs(t - k) < Math.abs(p - k) ? t : p, times[0]);
+    if (!V.notes[K(best)]) V.notes[K(best)] = note;
+  });
+  V.rows = [...V.rows.slice(0, a), ...times, ...V.rows.slice(b + 1)];
+  V.splits = V.splits.filter(s => s.t1 <= t0 + 1e-6 || s.t0 >= t1 - 1e-6);
+  if (n >= 2) V.splits.push({ t0, t1, n });
+  cur.s = a; patAnchor = null;
+}
+function nearestRow(vi, t) {
+  const R = vd(vi).rows; let best = 0;
+  R.forEach((rt, i) => { if (Math.abs(rt - t) < Math.abs(R[best] - t)) best = i; });
+  return best;
+}
+
+// ---------- input ----------
+const MOVE = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0] };
+const MODS = ['KeyX','KeyZ','KeyC','KeyS','KeyN','KeyT'];
+function onKey(e) {
+  const k = e.code;
+  if (MOVE[k] || k === 'Space' || k === 'Tab' || k === 'Enter') e.preventDefault();
+  if (!e.repeat) held.add(k);
+
+  if (k === 'KeyH' && !e.repeat) helpOpen = !helpOpen;
+  else if (helpOpen) { if (k === 'Escape') helpOpen = false; else if (k === 'Space' && !e.repeat) togglePlay(); }
+  else if (k === 'Space' && !e.repeat) togglePlay();
+  else if (k === 'KeyF' && !e.repeat) follow = !follow;
+  else if (MOVE[k] && e.altKey && MOVE[k][1]) {
+    e.preventDefault();
+    const slot = Math.min(seqCur, seq.length - 1), ns = clamp(slot + MOVE[k][1], 0, seq.length - 1);
+    seqCur = ns; lastSlot = ns; seqAnchor = null; patAnchor = null; seqField = null;
+    cur.s = clamp(cur.s, 0, vd(cur.v).rows.length - 1);
+  }
+  else if (MOVE[k] && e.shiftKey && MOVE[k][0]) { focus = MOVE[k][0] < 0 ? 'seq' : 'pat'; patAnchor = null; if (focus === 'pat' && seqField) { seqField = null; seqCur = lastSlot; } }
+  else if (focus === 'seq') seqKey(e, k);
+  else patKey(e, k);
+  draw();
+}
+
+function patKey(e, k) {
+  const n = noteAt();
+  if (MOVE[k]) {
+    const [dx, dy] = MOVE[k];
+    if (held.has('KeyX') && n) { n.midi = dy ? clamp(n.midi - dy * 12, 0, 127) : scaleStep(n.midi, dx); preview(n); }
+    else if (held.has('KeyZ') && n) n.vel = clamp(n.vel + (dx || -dy * 10), 0, 100);
+    else if (held.has('KeyC') && n) n.len = clamp(n.len + (dx || -dy * 10), 0, 100);
+    else if (held.has('KeyN') && n) n.off = +clamp(n.off + (dx ? dx * NUDGE_SMALL : dy * NUDGE_BIG), -NUDGE_MAX, NUDGE_MAX).toFixed(2);
+    else if (held.has('KeyS')) {
+      const t = tracks[cur.v];
+      if (dx) t.scale = (t.scale + dx + SCALES.length) % SCALES.length; else t.root = (t.root - dy + 12) % 12;
+    } else if (!MODS.some(m => held.has(m))) {
+      if (dy) {
+        if (e.shiftKey) { if (patAnchor === null) patAnchor = cur.s; cur.s = clamp(cur.s + dy, 0, vd(cur.v).rows.length - 1); return; }
+        patAnchor = null;
+        const last = vd(cur.v).rows.length - 1, slot = Math.min(seqCur, seq.length - 1);
+        if (dy < 0 && cur.s === 0 && slot > 0) { seqCur = slot - 1; cur.s = vd(cur.v).rows.length - 1; }
+        else if (dy > 0 && cur.s === last && slot < seq.length - 1) { seqCur = slot + 1; cur.s = 0; }
+        else cur.s = clamp(cur.s + dy, 0, last);
+      } else {
+        if (dx < 0 && cur.v === 0) { focus = 'seq'; patAnchor = null; return; }
+        const t = rowT(cur.v, cur.s), nv = clamp(cur.v + dx, 0, tracks.length - 1);
+        if (nv !== cur.v) { cur.v = nv; cur.s = nearestRow(nv, t); patAnchor = null; }
+      }
+    }
+  } else if (held.has('KeyT') && /^Digit[0-9]$/.test(k)) {
+    const [a, b] = rowSel(); resplit(a, b, +k.slice(5));
+  } else if (k === 'KeyX' && !e.repeat) {
+    if (held.has('KeyZ')) deleteNote();
+    else if (!n) preview(insertNote());
+  } else if (k === 'Backspace' || k === 'Delete') deleteNote();
+  else if (/^Digit[1-7]$/.test(k)) {
+    const pc = NATURAL[+k.slice(5) - 1], t = insertNote();
+    t.midi = clamp((octOf(t.midi) + 1) * 12 + pc, 0, 127); preview(t);
+  } else if (k === 'KeyB' && n) {
+    const pc = pcOf(n.midi);
+    if ([2,4,7,9,11].includes(pc)) n.midi -= 1; else if ([1,3,6,8,10].includes(pc)) n.midi += 1;
+    preview(n);
+  } else if ((k === 'Enter' || k === 'NumpadEnter') && n) preview(n, true);
+  else if (k === 'Escape') patAnchor = null;
+}
+
+let lastSlot = 0;
+function fieldKey(e, k) {                // the PLAY settings: navigate with ↑↓, change with X+arrows
+  if (!MOVE[k]) return;
+  const [dx, dy] = MOVE[k];
+  if (held.has('KeyX')) {
+    if (seqField === 'mode') playMode = (playMode + (dx || -dy) + PLAY_MODES.length) % PLAY_MODES.length;
+    else if (seqField === 'beats') preBeats = clamp(preBeats + (dx || -dy * 4), 0, 16);
+    else if (!playing) setBpm(BPM + (dx || -dy * 10));
+  } else if (!MODS.some(m => held.has(m))) {
+    if (dx > 0) { focus = 'pat'; seqField = null; seqCur = lastSlot; return; }
+    const F = ['mode', 'beats', 'bpm'], i = F.indexOf(seqField);
+    if (dy < 0) { if (i > 0) seqField = F[i - 1]; else { seqField = null; seqCur = seq.length; } }
+    if (dy > 0 && i < F.length - 1) seqField = F[i + 1];
+  }
+}
+function seqKey(e, k) {
+  if (seqField) return fieldKey(e, k);
+  if (seqCur < seq.length) lastSlot = seqCur;
+  const onAdd = seqCur === seq.length;
+  if (MOVE[k]) {
+    const [dx, dy] = MOVE[k];
+    if (held.has('KeyX') && !onAdd) {
+      const p = clamp(seq[seqCur] + (dx || -dy * 10), 0, MAX_PAT);
+      ensurePattern(p); seq[seqCur] = p;
+      cur.s = clamp(cur.s, 0, vd(cur.v).rows.length - 1);
+    } else if (!MODS.some(m => held.has(m))) {
+      if (dx > 0) { focus = 'pat'; if (onAdd) seqCur = seq.length - 1; cur.s = clamp(cur.s, 0, vd(cur.v).rows.length - 1); return; }
+      if (dy) {
+        if (e.shiftKey) { if (seqAnchor === null) seqAnchor = seqCur; seqCur = clamp(seqCur + dy, 0, seq.length - 1); }
+        else if (dy > 0 && onAdd) { seqAnchor = null; seqField = 'mode'; seqCur = lastSlot; }
+        else { seqAnchor = null; seqCur = clamp(seqCur + dy, 0, seq.length); if (seqCur < seq.length) lastSlot = seqCur; }
+      }
+    }
+  } else if (k === 'KeyX' && !e.repeat) {
+    if (held.has('KeyZ')) deleteSlots();
+    else if (onAdd) { patterns.push(emptyPattern()); seq.push(patterns.length - 1); seqAnchor = null; }
+  } else if ((k === 'Backspace' || k === 'Delete') && !onAdd) deleteSlots();
+  else if (k === 'KeyD' && !e.repeat && !onAdd) {
+    patterns.push(clonePattern(patterns[seq[seqCur]]));
+    seq.splice(seqCur + 1, 0, patterns.length - 1);
+    if (loop && loop.end >= seqCur + 1) { if (loop.start > seqCur) loop.start++; loop.end++; }
+    seqCur++; seqAnchor = null;
+  } else if (k === 'KeyL' && !e.repeat && !onAdd) {
+    const [a, b] = selRange();
+    loop = (loop && loop.start === a && loop.end === b) ? null : { start: a, end: b };
+    seqAnchor = null;
+  }
+}
+function deleteSlots() {
+  const [a, b] = selRange();
+  if (b - a + 1 >= seq.length) return;
+  seq.splice(a, b - a + 1);
+  if (loop) { const n = b - a + 1;
+    if (loop.end < a) {} else if (loop.start > b) { loop.start -= n; loop.end -= n; } else loop = null; }
+  seqCur = clamp(a, 0, seq.length - 1); seqAnchor = null;
+}
+
+window.addEventListener('keydown', onKey);
+window.addEventListener('keyup', e => {
+  held.delete(e.code); draw();
+});
+window.addEventListener('blur', () => { held.clear(); focused = false; draw(); });
+window.addEventListener('focus', () => { focused = true; draw(); });
+document.getElementById('c').addEventListener('pointerdown', () => { document.getElementById('c').focus(); focused = true; draw(); });
+
+// ---------- audio ----------
+let ac = null, playing = false, timer = null, nextBar = 0, nextSlot = 0;
+const events = [];
+let BPM = 120, STEP_DUR = 60 / BPM / 4, BAR_DUR = STEPS * STEP_DUR;
+function setBpm(b) { BPM = clamp(b, 20, 300); STEP_DUR = 60 / BPM / 4; BAR_DUR = STEPS * STEP_DUR; }
+function ensureAudio() {
+  try { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); }
+  catch (err) { ac = null; }
+  return ac;
+}
+const active = [];                                     // sounding notes, for the piano
+let raf = 0;
+function kick() { if (!raf) raf = requestAnimationFrame(frame); }
+function voiceNote(midi, vel, time, dur, track = 0) {
+  if (!ac || vel <= 0) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'triangle';
+  o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+  const peak = 0.22 * Math.pow(vel / 100, 2), end = time + Math.max(0.03, dur);
+  g.gain.setValueAtTime(0, time);
+  g.gain.linearRampToValueAtTime(peak, time + 0.005);
+  g.gain.setValueAtTime(peak, end);
+  g.gain.linearRampToValueAtTime(0, end + 0.04);
+  o.connect(g).connect(ac.destination);
+  o.start(time); o.stop(end + 0.06);
+  active.push({ midi, vel, t0: time, t1: end, track });
+  kick();
+}
+function preview(n, full = false) {
+  if ((playing && !full) || !ensureAudio()) return;
+  voiceNote(n.midi, n.vel, ac.currentTime + 0.01, full ? Math.max(0.05, n.len / 100 * BAR_DUR) : Math.min(0.25, n.len / 100 * BAR_DUR), cur.v);
+}
+let playLoop = null, firstSkip = 0, preSteps = 0, stepCount = 0;
+function slotAfter(s) {
+  const L = playLoop || loop;
+  if (L && s >= L.start && s <= L.end) return s >= L.end ? L.start : s + 1;
+  return (s + 1) % seq.length;
+}
+// Walk back `steps` 16ths from (slot, t) through the previous slots; stops at the start of the song.
+function walkBack(slot, t, steps) {
+  let walked = 0;
+  while (steps > 1e-9) {
+    if (t >= steps) { t -= steps; walked += steps; steps = 0; }
+    else { walked += t; steps -= t; if (slot === 0) { t = 0; break; } slot--; t = STEPS; }
+  }
+  if (t >= STEPS - 1e-9) { slot++; t = 0; }
+  return { slot, t, walked };
+}
+function scheduler() {
+  while (nextBar < ac.currentTime + 0.25) {
+    if (nextSlot >= seq.length) nextSlot = 0;
+    const skip = firstSkip; firstSkip = 0;
+    patterns[seq[nextSlot]].forEach((V, vi) => Object.entries(V.notes).forEach(([k, n]) => {
+      if (+k + n.off < skip - 1e-6) return;
+      const t = Math.max(ac.currentTime, nextBar + (+k + n.off) * STEP_DUR);
+      voiceNote(n.midi, n.vel, t, n.len / 100 * BAR_DUR, vi);
+    }));
+    for (let s = Math.ceil(skip - 1e-6); s < STEPS; s++) {
+      // during a pre-roll the playback is heard but the view stays on the bar you're working on
+      const pre = (stepCount + (s - skip)) < preSteps - 1e-6;
+      events.push({ t: nextBar + s * STEP_DUR, slot: nextSlot, step: s, pre });
+    }
+    stepCount += STEPS - skip;
+    nextBar += BAR_DUR; nextSlot = slotAfter(nextSlot);
+  }
+}
+function nowPlaying() {
+  if (!playing || !ac) return null;
+  while (events.length > 1 && events[1].t <= ac.currentTime) events.shift();
+  return events.length && events[0].t <= ac.currentTime ? events[0] : null;
+}
+function togglePlay() {
+  if (playing) { playing = false; clearInterval(timer); events.length = 0; return; }
+  if (!ensureAudio()) return;
+  const start = Math.min(seqCur, seq.length - 1), mode = PLAY_MODES[playMode];
+  playLoop = null; preSteps = 0; stepCount = 0;
+  let slot = start, t = 0;
+  if (mode === 'loop') playLoop = { start, end: start };
+  else if (mode === 'pre-bar' || mode === 'pre-cursor') {
+    const from = mode === 'pre-cursor' && focus === 'pat' ? rowT(cur.v, cur.s) : 0;
+    const w = walkBack(start, from, preBeats * 4);
+    slot = w.slot; t = w.t; preSteps = w.walked;
+  } else if (loop && (start < loop.start || start > loop.end)) slot = loop.start;
+  nextSlot = slot; firstSkip = t;
+  playing = true; nextBar = ac.currentTime + 0.05 - t * STEP_DUR; events.length = 0;
+  timer = setInterval(scheduler, 25); scheduler(); kick();
+}
+function frame() {
+  raf = 0; draw();
+  if (ac) { const now = ac.currentTime; for (let i = active.length - 1; i >= 0; i--) if (active[i].t1 + 0.05 < now) active.splice(i, 1); }
+  if (playing || active.length) kick();
+}
+
+// ---------- drawing ----------
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+function resize() { const d = window.devicePixelRatio || 1; cv.width = Math.round(innerWidth * d); cv.height = Math.round(innerHeight * d); draw(); }
+const timeY = t => TOP + t * SP;                               // true time on the timeline
+// Rows sit at their true time. Only rows closer than MIN_GAP px get stretched apart,
+// and if that makes the bar too tall the whole column is scaled back to fit.
+const MIN_GAP = 18;
+function layout(V) {
+  const gaps = V.rows.map((rt, r) => Math.max((rowEnd(V, r) - rt) * SP, MIN_GAP));
+  const total = gaps.reduce((a, b) => a + b, 0), k = total > BAR_PX ? BAR_PX / total : 1;
+  const ys = []; let y = TOP + V.rows[0] * SP;
+  gaps.forEach((g, r) => { ys.push(y); gaps[r] = g * k; y += g * k; });
+  return { ys, gaps };
+}
+const rowY = (V, r) => layout(V).ys[r];                       // where row r is drawn
+function dispY(V, t) {                                        // a time mapped into the row column
+  const R = V.rows, L = layout(V);
+  if (t >= STEPS) return BOTTOM;
+  let i = 0; while (i + 1 < R.length && R[i + 1] <= t + 1e-9) i++;
+  return L.ys[i] + clamp((t - R[i]) / (rowEnd(V, i) - R[i]), 0, 1) * L.gaps[i];
+}
+function dotStyle(s) {
+  if (s === 0) return [14, COL.beat1];
+  if (s === 8) return [12, COL.half];
+  if (s === 4 || s === 12) return [10, COL.quarter];
+  return s % 2 === 0 ? [6, COL.eighth] : [4, COL.sixteenth];
+}
+function rect(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); }
+function line(x0, y0, x1, y1, c, w = 1) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); }
+function text(t, x, y, size, weight, color, align = 'left') {
+  ctx.font = `${weight} ${size}px ${FONT}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillText(t, x, y);
+}
+const p2 = n => String(n).padStart(2, '0');
+const fmtT = t => near(t, Math.round(t)) ? String(Math.round(t) + 1) : (t + 1).toFixed(2);
+
+function drawSequence(np) {
+  text('SEQ', SEQ_X + 70, 36, 12, 400, focus === 'seq' ? COL.text : COL.dim);
+  const rows = seq.length + 1;
+  const first = clamp(seqCur - Math.floor(SEQ_ROWS / 2), 0, Math.max(0, rows - SEQ_ROWS));
+  const yRow = i => TOP + (i - first) * SEQ_SP;
+  const [a, b] = selRange();
+  if (loop) {
+    const y0 = yRow(Math.max(loop.start, first)) - 9, y1 = yRow(Math.min(loop.end, first + SEQ_ROWS - 1)) + 9;
+    rect(SEQ_X + 4, y0, 3, y1 - y0, COL.loop); rect(SEQ_X + 4, y0, 8, 2, COL.loop); rect(SEQ_X + 4, y1 - 2, 8, 2, COL.loop);
+  }
+  for (let i = first; i < Math.min(rows, first + SEQ_ROWS); i++) {
+    const y = yRow(i);
+    if (seqAnchor !== null && i >= a && i <= b) rect(SEQ_X + 14, y - 10, 92, 20, 'rgba(255,255,255,0.07)');
+    if (i === seq.length) text('+', SEQ_X + 72, y, 14, 400, COL.faint);
+    else {
+      if (np && np.slot === i) { ctx.fillStyle = COL.cyan; ctx.beginPath(); ctx.moveTo(SEQ_X + 18, y - 5); ctx.lineTo(SEQ_X + 25, y); ctx.lineTo(SEQ_X + 18, y + 5); ctx.fill(); }
+      text(p2(i), SEQ_X + 32, y, 12, 400, COL.dim);
+      text(p2(seq[i]), SEQ_X + 72, y, 16, 600, i === seqCur ? COL.text : '#bdbdbd');
+    }
+    if (i === seqCur) { ctx.strokeStyle = focus === 'seq' && !seqField ? COL.cyan : '#4a4a4a'; ctx.lineWidth = 1; ctx.strokeRect(SEQ_X + 66.5, y - 10.5, 32, 21); }
+  }
+}
+
+function drawVoice(vi, np) {
+  const x = VX[vi], V = vd(vi), t = tracks[vi], cx = x + RX;
+  text(`${ROOTS[t.root]} ${SCALES[t.scale][0]}`, cx + 22, 36, 12, 400, vi === cur.v && focus === 'pat' ? COL.text : COL.dim, 'center');
+  rect(cx + 22 - 30, 47, 60, 2, TRACK_COL[vi]);
+  // the timeline: 16 dots at true time
+  for (let s = 0; s < STEPS; s++) {
+    const [d, c] = dotStyle(s);
+    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, timeY(s), d / 2, 0, Math.PI * 2); ctx.fill();
+  }
+  if (np && !np.pre && np.slot === seqCur) rect(x - 12, timeY(np.step) - 1, 24, 2, COL.cyan);
+  // row selection
+  if (focus === 'pat' && vi === cur.v && patAnchor !== null) {
+    const [a, b] = rowSel();
+    rect(cx, rowY(V, a) - 11, 84, rowY(V, b) - rowY(V, a) + 22, 'rgba(255,255,255,0.07)');
+  }
+  // split brackets
+  V.splits.forEach(sp => {
+    const idx = V.rows.map((rt, i) => [rt, i]).filter(([rt]) => rt >= sp.t0 - 1e-6 && rt < sp.t1 - 1e-6).map(([, i]) => i);
+    if (!idx.length) return;
+    const y0 = rowY(V, idx[0]) - 9, y1 = rowY(V, idx[idx.length - 1]) + 9;
+    rect(cx + 92, y0, 1, y1 - y0, "#5a5a5a"); rect(cx + 88, y0, 5, 1, "#5a5a5a"); rect(cx + 88, y1 - 1, 5, 1, "#5a5a5a");
+    text(String(sp.n), cx + 98, (y0 + y1) / 2, 11, 600, COL.dim);
+  });
+  // rows
+  let prevOct = null;
+  V.rows.forEach((rt, r) => {
+    const y = rowY(V, r), n = V.notes[K(rt)];
+    if (!n) { rect(cx + 35, y - 1, 10, 2, COL.faint); return; }
+    const tt = rt + n.off, ty = timeY(tt), offGrid = !near(n.off, 0) || !near(rt, Math.round(rt));
+    if (offGrid) {
+      line(x + 4, ty, cx + 1, y, COL.link);
+      ctx.strokeStyle = COL.link; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, ty, 3, 0, Math.PI * 2); ctx.stroke();
+    } else if (Math.abs(ty - y) > 0.5) line(x + 8, ty, cx + 1, y, COL.linkDim);
+    const here = focus === 'pat' && vi === cur.v && r === cur.s;
+    const yEnd = Math.min(dispY(V, tt + n.len / 100 * STEPS), BOTTOM), h = Math.max(2, yEnd - y);
+    const lc = here && held.has('KeyC') ? COL.cyan : COL.len;
+    rect(cx + 5, y, 4, h, lc); rect(cx + 3, y + h - 2, 8, 4, lc);
+    const px = cx + 19.5;
+    ctx.fillStyle = COL.velMiss; ctx.beginPath(); ctx.arc(px, y, 7.5, 0, Math.PI * 2); ctx.fill();
+    if (n.vel > 0) { ctx.fillStyle = COL.velOn; ctx.beginPath(); ctx.moveTo(px, y); ctx.arc(px, y, 7.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * n.vel / 100); ctx.closePath(); ctx.fill(); }
+    if (here && held.has('KeyZ')) { ctx.strokeStyle = COL.cyan; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(px, y, 9.5, 0, Math.PI * 2); ctx.stroke(); }
+    // note name, then + / - when the octave differs from this voice's previous note
+    const o = octOf(n.midi);
+    const name = NAMES[pcOf(n.midi)] + (prevOct === null || o === prevOct ? '' : o > prevOct ? '+' : '-');
+    prevOct = o;
+    text(name, cx + 35, y, 16, 600, COL.text);
+    ctx.font = `600 16px ${FONT}`;
+    text(String(o), cx + 35 + ctx.measureText(name).width + 4, y + 1, 13, 400, COL.oct);
+  });
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  rect(0, 0, cv.width, cv.height, '#000');
+  const sc = Math.min(cv.width / W, cv.height / H);
+  ctx.setTransform(sc, 0, 0, sc, (cv.width - W * sc) / 2, (cv.height - H * sc) / 2);
+
+  const np = nowPlaying();
+  if (np && !np.pre && follow && seqCur !== np.slot) { seqCur = np.slot; seqAnchor = null; patAnchor = null; cur.s = clamp(cur.s, 0, vd(cur.v).rows.length - 1); }
+
+  drawSequence(np);
+  tracks.forEach((_, vi) => drawVoice(vi, np));
+
+  // pattern cursor
+  const V = vd(cur.v), cx = VX[cur.v] + RX + 30, cy = rowY(V, cur.s) - 12;
+  if (focus === 'pat' && (held.has('KeyX') || held.has('KeyN')) && noteAt()) rect(cx, cy, 46, 22, 'rgba(53,208,208,0.15)');
+  ctx.strokeStyle = focus === 'pat' ? COL.cyan : '#4a4a4a'; ctx.lineWidth = 1; ctx.strokeRect(cx + 0.5, cy + 0.5, 45, 21);
+
+  // status line
+  const slot = Math.min(seqCur, seq.length - 1);
+  let st = `seq ${p2(slot)} · pat ${p2(seq[slot])}`;
+  if (focus === 'pat') {
+    const n = noteAt(), t = tracks[cur.v], rt = rowT(cur.v, cur.s);
+    st += ` · voice ${cur.v + 1} · at ${fmtT(rt)}`;
+    if (n) {
+      st += ` · ${NAMES[pcOf(n.midi)]} oct ${octOf(n.midi)} · vel ${n.vel}% · len ${n.len}%`;
+      if (!near(n.off, 0)) st += ` · nudge ${n.off > 0 ? '+' : ''}${n.off.toFixed(2)}`;
+    } else st += ' · empty';
+    if (patAnchor !== null) { const [a, b] = rowSel(); st += ` · ${b - a + 1} rows selected`; }
+    st += ` · ${ROOTS[t.root]} ${SCALES[t.scale][0]}`;
+  } else if (seqField) st += seqField === 'mode' ? ' · X+←→ change play mode' : seqField === 'beats' ? ' · X+←→ ±1 beat · X+↑↓ ±4' : ' · X+←→ ±1 bpm · X+↑↓ ±10 (stopped only) · time signature 4/4';
+  else if (seqCur === seq.length) st = 'seq · X adds a new pattern';
+  st += loop ? ` · loop ${p2(loop.start)}–${p2(loop.end)}` : '';
+  if (playing) { const np2 = nowPlaying(); st += np2 && np2.pre ? ' · ▶ pre-roll' : follow ? ' · ▶ playing (follow)' : ' · ▶ playing'; }
+  text(st, 24, 700, 12, 400, COL.dim);
+  text('H  help', 936, 700, 12, 400, COL.dim, 'right');
+  drawPiano();
+
+  drawPlayBlock();
+  if (helpOpen) drawHelp();
+  if (!focused) text('click here, then use the keyboard', W / 2, 16, 12, 400, COL.cyan, 'center');
+}
+
+
+// ---------- PLAY settings, under the sequence ----------
+const MODE_LABEL = { 'bar': 'bar start', 'loop': 'loop bar', 'pre-bar': 'before bar', 'pre-cursor': 'before cursor' };
+function drawPlayBlock() {
+  const y0 = 440, m = PLAY_MODES[playMode], usesBeats = m === 'pre-bar' || m === 'pre-cursor';
+  text('PLAY', SEQ_X + 4, y0, 12, 600, playing ? COL.cyan : (focus === 'seq' && seqField ? COL.text : COL.dim));
+  const field = (name, label, value, y, on) => {
+    text(label, SEQ_X + 4, y, 12, 400, COL.dim);
+    text(value, SEQ_X + 58, y, 13, 600, on ? COL.text : '#5a5a5a');
+    if (focus === 'seq' && seqField === name) {
+      ctx.font = `600 13px ${FONT}`;
+      const w = ctx.measureText(value).width;
+      if (held.has('KeyX')) rect(SEQ_X + 54, y - 10, w + 8, 20, 'rgba(53,208,208,0.15)');
+      ctx.strokeStyle = COL.cyan; ctx.lineWidth = 1; ctx.strokeRect(SEQ_X + 54.5, y - 10.5, w + 8, 21);
+    }
+  };
+  field('mode', 'from', MODE_LABEL[m], y0 + 26, true);
+  field('beats', 'beats', String(preBeats), y0 + 52, usesBeats);
+  field('bpm', 'bpm', String(BPM), y0 + 78, true);
+  text('4/4', SEQ_X + 100, y0 + 78, 13, 400, COL.dim);
+}
+
+// ---------- help page ----------
+function drawHelp() {
+  rect(0, 0, W, H, '#000');
+  text('HELP', 24, 36, 12, 600, COL.text);
+  text('H or ESC to close', 936, 36, 12, 400, COL.dim, 'right');
+  const cols = [
+    ['PATTERN', [['←↑↓→','move · ↑↓ continues into the next pattern'],['SHIFT+↑↓','select rows'],['X','add note (copies the nearest note)'],
+      ['X+←→ ↑↓','scale step · octave'],['1–7  B','type note · toggle flat'],['ENTER','play the note'],['Z+←→ ↑↓','velocity ±1 ±10'],
+      ['C+←→ ↑↓','length ±1 ±10'],['N+←→ ↑↓','nudge small · big'],['T+2…9','split rows into n'],['T+1  T+0','merge · back to 16ths'],
+      ['Z+X','delete note'],['S+←→ ↑↓','scale · root']]],
+    ['SEQUENCE', [['↑↓','select slot'],['SHIFT+↑↓','select range'],['X on +','new pattern'],['X+←→ ↑↓','pattern number ±1 ±10'],
+      ['D','duplicate as a new pattern'],['L','loop slot / range'],['Z+X','delete slot(s)'],['↓ past +','PLAY settings: X+arrows to change']]],
+    ['GENERAL', [['SHIFT+←→','switch between sequence and pattern'],['ALT+↑↓','previous / next pattern in the sequence'],['SPACE','play / stop'],['F','follow playback on/off'],['H','this page']]],
+  ];
+  let y = 80;
+  const colX = [24, 500];
+  cols.forEach(([title, lines], ci) => {
+    const x = ci === 0 ? colX[0] : colX[1];
+    if (ci === 2) y = 80 + 30 + cols[1][1].length * 24 + 30;
+    else y = 80;
+    text(title, x, y, 12, 600, COL.cyan); y += 30;
+    lines.forEach(([k, d]) => { text(k, x, y, 12, 600, COL.text); text(d, x + 110, y, 12, 400, COL.dim); y += 24; });
+  });
+}
+
+// ---------- piano (A0..C8, like Pianoteq's keyboard strip) ----------
+const P_LO = 21, P_HI = 108, P_X = 24, P_W = 912, P_Y = 606, P_H = 74, P_BH = 44;
+const isBlack = m => [1,3,6,8,10].includes(pcOf(m));
+const WHITES = []; for (let m = P_LO; m <= P_HI; m++) if (!isBlack(m)) WHITES.push(m);
+const WK = P_W / WHITES.length;
+function keyX(m) {                          // left edge of a white key, or centre of a black key
+  if (!isBlack(m)) return P_X + WHITES.indexOf(m) * WK;
+  return P_X + WHITES.indexOf(m + 1) * WK;
+}
+// For each track, the last note starting at or before the cursor's time.
+function cursorNotes() {
+  const V = vd(cur.v), tc = V.rows[cur.s] + ((V.notes[K(V.rows[cur.s])] || {}).off || 0);
+  return tracks.map((_, vi) => {
+    let best = null, bt = -Infinity;
+    Object.entries(vd(vi).notes).forEach(([k, n]) => { const t = +k + n.off; if (t <= tc + 1e-6 && t > bt) { bt = t; best = n; } });
+    return best && { midi: best.midi, aligned: Math.abs(bt - tc) < 1e-6 };
+  });
+}
+function drawPiano() {
+  const now = ac ? ac.currentTime : 0, marks = new Map();          // midi -> [{col, alpha}]
+  const add = (m, col, alpha) => { if (!marks.has(m)) marks.set(m, []); const l = marks.get(m); if (!l.some(e => e.col === col)) l.push({ col, alpha }); };
+  if (playing) active.forEach(a => { if (now >= a.t0 && now <= a.t1) add(a.midi, TRACK_COL[a.track], 0.45 + 0.55 * a.vel / 100); });
+  else {
+    active.forEach(a => { if (now >= a.t0 && now <= a.t1) add(a.midi, TRACK_COL[a.track], 1); });
+    cursorNotes().forEach((cn, vi) => { if (cn) add(cn.midi, TRACK_COL[vi], cn.aligned ? 1 : 0.35); });
+  }
+  const paint = (m, x, y, w, h, base) => {
+    rect(x, y, w, h, base);
+    const l = marks.get(m); if (!l) return;
+    const sw = w / l.length;
+    l.forEach((e, i) => { ctx.globalAlpha = e.alpha; rect(x + i * sw, y, sw, h, e.col); ctx.globalAlpha = 1; });
+  };
+  WHITES.forEach((m, i) => {
+    const x = P_X + i * WK;
+    paint(m, x, P_Y, WK - 1, P_H, '#8f8f8f');
+    if (pcOf(m) === 0) text('C' + octOf(m), x + WK / 2, P_Y + P_H - 9, 9, 600, '#2b2b2b', 'center');
+  });
+  for (let m = P_LO; m <= P_HI; m++) if (isBlack(m)) {
+    const bw = WK * 0.62, x = keyX(m) - bw / 2 - 0.5;
+    rect(x - 1, P_Y, bw + 2, P_BH + 1, '#000');
+    paint(m, x, P_Y, bw, P_BH, '#141414');
+  }
+  const n = focus === 'pat' ? noteAt() : null;
+  if (n && n.midi >= P_LO && n.midi <= P_HI) {
+    const xm = isBlack(n.midi) ? keyX(n.midi) : keyX(n.midi) + WK / 2;
+    ctx.fillStyle = TRACK_COL[cur.v]; ctx.beginPath(); ctx.moveTo(xm - 4, P_Y - 8); ctx.lineTo(xm + 4, P_Y - 8); ctx.lineTo(xm, P_Y - 2); ctx.fill();
+  }
+}
+window.addEventListener('resize', resize);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+resize();
+cv.focus();
+window.__tracker = { patterns, seq, tracks, cur, get state() { return { focus, seqCur, loop, patAnchor }; } };
+})();
+</script>
+</body>
+</html>

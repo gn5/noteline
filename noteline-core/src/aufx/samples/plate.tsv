@@ -1,0 +1,12 @@
+Mix	0	1	1	0	0	1	
+PreDelay	0	1	0	0	0	0	
+Decay	0	1	0.5	0	0	0.5	
+Size	0	1	0.5	0	0	0.5	
+Width	0	1	0.5	0	0	0.5	
+ModRate	0	1	0.36534455	0	0	0.365345	
+ModDepth	0	1	0	0	0	0	
+LowEQFreq	0	1	0.34877393	0	0	0.348774	
+LowEQGain	0	1	0.5	0	0	0.5	
+HighEQFreq	0	1	0.5	0	0	0.5	
+HighEQGain	0	1	0.5	0	0	0.5	
+Type	0	1	0.041666668	0	0	0.0416667	

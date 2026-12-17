@@ -1,0 +1,9 @@
+[package]
+name = "noteline-mac"
+version = "0.1.0"
+edition = "2021"
+description = "The tracker's macOS view (an NSView made through the Objective-C runtime, no crates): draws the screen, reads every key event. Used by the standalone app and the VST3 plugin."
+license = "MIT"
+
+[dependencies]
+noteline-core = { path = "../noteline-core" }
