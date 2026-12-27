@@ -198,7 +198,10 @@ fn x_plays_again_and_y_goes_back_up_the_notes_played() {
     assert_eq!(u.at(), (0, 0, 4.0));
     assert!(u.held().is_empty());
     u.tap(Button::Y);
-    assert_eq!(u.at(), (0, 0, 4.0), "nothing played before it: it stays");
+    assert_eq!(u.at(), (0, 0, 0.0), "nothing played before it: the note written before");
+    u.tap(Button::Y);
+    assert_eq!(u.at(), (0, 0, 0.0), "the first note: it stays");
+    u.app.set_row(4);
     // the keyboard: F tapped back, C again
     u.tap(Button::A); u.tap(Button::A);                    // 62 · 64
     u.key(Key::F);
@@ -212,4 +215,163 @@ fn x_plays_again_and_y_goes_back_up_the_notes_played() {
     u.down(Button::X); u.down(Button::Y); u.up(Button::Y); u.up(Button::X);
     assert!(!u.app.perform);
     assert!(u.held().is_empty());
+}
+
+/// The PLAY line's STOP (2026-12-19): what A / B play stops by itself a set time after the button is let go, the
+/// note-off at its exact time; held, it sounds on; their written end, the column's next note and Space still stop it sooner; off as before by default.
+#[test]
+fn the_notes_stop_by_themselves_a_set_time_after_the_button_is_let_go() {
+    let mut u = User::new();
+    u.key(Key::H);
+    // the field: D + arrows go round the choices, BKSP back to ringing on
+    u.app.go_to(Area::Play);
+    for _ in 0..20 { if u.app.seq_field == Some(Field::Ring) { break; } u.key(Key::Semicolon); }
+    assert_eq!((u.app.seq_field, u.app.ring), (Some(Field::Ring), 0), "they ring on by default");
+    u.app.key_down(Key::D, Mods::default(), false, u.now);
+    for want in [1, 2, 3, 4, 5, 6, 0, 1, 2] { u.key(Key::Semicolon); assert_eq!(u.app.ring, want); }
+    u.frame("280_play_mode_stop_popup");
+    u.app.key_up(Key::D);
+    u.key(Key::Backspace);
+    assert_eq!(u.app.ring, 0);
+    u.app.ring = 2;                                            // half a second
+    // kept in the session
+    let mut other = App::new(Song::demo());
+    assert!(other.restore_session(&u.app.session_text(), 1.0, &|_| None));
+    assert_eq!((other.ring, other.perform), (2, true));
+    // B held: both notes on for as long as it is; let go, off half a second later, at that time
+    u.app.go_to(Area::Pattern); u.app.cur_v = 0; u.app.set_row(0);
+    let notes = |v: &[noteline_core::MidiEvent]| v.iter().filter(|e| e.is_note()).map(|e| (e.is_on(), e.msg[1], (e.t * 1000.0).round() as i64)).collect::<Vec<_>>();
+    u.app.pad_down(Button::B, 10.0);
+    assert_eq!(notes(&u.app.player.drain(13.0)), [(true, 60, 10005), (true, 48, 10005)]);
+    u.now = 13.0;
+    u.frame("281_play_mode_stop");
+    assert_eq!((u.held(), u.at()), (vec![48, 60], (0, 0, 4.0)), "held three seconds: still sounding");
+    u.app.pad_up(Button::B, 13.2);
+    assert_eq!(notes(&u.app.player.drain(13.69)), []);
+    assert_eq!(u.held(), [48, 60]);
+    assert_eq!(notes(&u.app.player.drain(13.8)), [(false, 48, 13700), (false, 60, 13700)]);
+    assert!(u.held().is_empty());
+    // a tap: half a second from there; the column's next note sooner: the one before goes then, once
+    u.app.set_row(4);
+    u.app.pad_down(Button::A, 20.0); u.app.pad_up(Button::A, 20.1);
+    u.app.pad_down(Button::A, 20.2); u.app.pad_up(Button::A, 20.3);
+    assert_eq!(notes(&u.app.player.drain(21.0)), [(true, 62, 20005), (false, 62, 20204), (true, 64, 20205), (false, 64, 20800)]);
+    // X again the same, the keyboard too (the shell says when its key came up)
+    u.app.pad_down(Button::X, 22.0);
+    assert_eq!(notes(&u.app.player.drain(24.0)), [(true, 64, 22005)]);
+    u.app.pad_up(Button::X, 24.0);
+    assert_eq!(notes(&u.app.player.drain(25.0)), [(false, 64, 24500)]);
+    u.app.set_row(0);
+    u.app.key_down(Key::D, Mods::default(), false, 26.0);
+    assert_eq!(notes(&u.app.player.drain(28.0)), [(true, 60, 26005)]);
+    u.app.key_up_at(Key::D, 28.0);
+    assert_eq!(notes(&u.app.player.drain(29.0)), [(false, 60, 28500)]);
+    // Space while one rings on: it stops, once, and nothing plays; Space while held: the button's up sends nothing more
+    u.app.set_row(0);
+    u.app.pad_down(Button::A, 30.0); u.app.pad_up(Button::A, 30.05);
+    u.app.pad_down(Button::Menu, 30.1); u.app.pad_up(Button::Menu, 30.1);
+    assert!(!u.app.player.playing);
+    assert_eq!(notes(&u.app.player.drain(31.0)), [(true, 60, 30005), (false, 60, 30104)]);
+    u.app.set_row(0);
+    u.app.pad_down(Button::A, 32.0); u.app.pad_down(Button::Menu, 32.1); u.app.pad_up(Button::Menu, 32.1); u.app.pad_up(Button::A, 32.2);
+    assert_eq!(notes(&u.app.player.drain(34.0)), [(true, 60, 32005), (false, 60, 32104)]);
+    // the window loses the keyboard with the button down: it counts as let go
+    u.app.set_row(0);
+    u.app.pad_down(Button::A, 35.0); u.app.came_up(36.0); u.app.pad_release_all();
+    assert_eq!(notes(&u.app.player.drain(38.0)), [(true, 60, 35005), (false, 60, 36500)]);
+    // a retrigger let go early: its hits past the time aren't struck, the rest end as they should, once; Space stops it
+    let n = Note { len: WHOLE, fx: vec![Fx { kind: FxKind::Ret, val: 8 }], ..Note::new(0, 4, 4.0, 100) };
+    let ons = |v: &[(bool, u8, i64)]| v.iter().filter(|e| e.0).map(|e| e.2).collect::<Vec<_>>();
+    u.app.player.latch(&u.app.song, 0, &n, 0, None, 40.0);   // two seconds in eight hits
+    let ids: Vec<u32> = u.app.player.latch_ids().iter().map(|l| l.0).collect();
+    u.app.player.let_ring(&ids, 0.5, 40.1);
+    let got = notes(&u.app.player.drain(45.0));
+    assert_eq!((ons(&got), got.len()), (vec![40005, 40255, 40505], 6), "{got:?}");
+    assert!(u.held().is_empty());
+    u.app.player.latch(&u.app.song, 0, &n, 0, None, 50.0);
+    let ids: Vec<u32> = u.app.player.latch_ids().iter().map(|l| l.0).collect();
+    u.app.player.let_ring(&ids, 0.5, 50.1);
+    u.app.player.drain(50.1);
+    u.app.player.release_latched(50.15);
+    assert!(ons(&notes(&u.app.player.drain(55.0))).is_empty(), "no hit after Space");
+    assert!(u.app.player.sent_notes().is_empty());
+    // ENTER's notes aren't play mode's: they ring until Space
+    u.app.go_to(Area::Pattern); u.app.cur_v = 0; u.app.set_row(0);
+    u.app.toggle_perform(60.0);
+    u.app.key_down(Key::G, Mods::default(), false, 60.0); u.app.key_up(Key::G);
+    u.app.player.drain(90.0);
+    assert!(!u.held().is_empty());
+}
+
+/// Y (keyboard F) held keeps going back, note after note: up what was played, then on up the written notes, until it is let
+/// go or the music starts (2026-12-19, as MuseScore's back arrow).
+#[test]
+fn back_held_keeps_going_back() {
+    // ticks at 60 a second while `secs` go by: where the cursor went
+    fn wait(u: &mut User, secs: f64) -> Vec<(usize, usize, f64)> {
+        let (mut seen, end) = (vec![], u.now + secs);
+        while u.now < end { u.now += 1.0 / 60.0; if u.app.pad_tick(u.now) { seen.push(u.at()); } }
+        seen
+    }
+    let mut u = User::new();
+    u.key(Key::H);
+    u.app.seq_cur = 1; u.app.last_slot = 1; u.app.set_row(0);
+    for _ in 0..3 { u.tap(Button::B); }                    // bar 2: beats 1 2 3
+    assert_eq!(u.at(), (1, 0, 12.0));
+    u.app.pad_down(Button::Y, u.now);
+    assert!(wait(&mut u, 0.38).is_empty(), "not yet: it may be a tap");
+    let back = [(1, 0, 8.0), (1, 0, 4.0), (1, 0, 0.0), (0, 0, 12.0), (0, 0, 8.0), (0, 0, 4.0), (0, 0, 0.0)];
+    assert_eq!(wait(&mut u, 0.35), back[..4], "ten a second");
+    assert_eq!(wait(&mut u, 3.0)[..3], back[4..], "on to the first note, and it stays there");
+    assert_eq!(u.at(), (0, 0, 0.0));
+    assert!(u.held().is_empty(), "nothing rings back there, nothing is played");
+    u.app.pad_up(Button::Y, u.now);
+    assert_eq!(u.app.song, song());
+    // let go: no tap on top of it
+    u.app.set_row(12);
+    u.app.pad_down(Button::Y, u.now); wait(&mut u, 0.45); u.app.pad_up(Button::Y, u.now);
+    assert_eq!(u.at(), (0, 0, 8.0), "one step, not two");
+    assert!(wait(&mut u, 1.0).is_empty());
+    // A last: its own column only (48 on beat 1, 43 on beat 3)
+    u.app.cur_v = 1; u.app.set_row(8);
+    u.tap(Button::A);                                      // 43, on to bar 2's 60
+    assert_eq!(u.at(), (1, 1, 0.0));
+    u.app.pad_down(Button::Y, u.now); let seen = wait(&mut u, 0.55); u.app.pad_up(Button::Y, u.now);
+    assert_eq!(seen, [(0, 1, 8.0), (0, 1, 0.0)]);
+    // another button meanwhile: Y held + D-pad is still the next note, and it goes back no more
+    u.app.cur_v = 0; u.app.set_row(0);
+    u.app.pad_down(Button::Y, u.now); u.app.pad_down(Button::Down, u.now); u.app.pad_up(Button::Down, u.now);
+    assert_eq!(u.at(), (0, 0, 4.0));
+    assert!(wait(&mut u, 2.0).is_empty());
+    u.app.pad_up(Button::Y, u.now);
+    assert_eq!(u.at(), (0, 0, 4.0));
+    // the keyboard's F the same; edit mode: nothing
+    u.app.set_row(12);
+    u.app.key_down(Key::F, Mods::default(), false, u.now);
+    for _ in 0..5 { u.app.key_down(Key::F, Mods::default(), true, u.now); }   // the keyboard's own repeats
+    assert_eq!(wait(&mut u, 0.55), [(0, 0, 8.0), (0, 0, 4.0)]);
+    u.app.key_up(Key::F);
+    assert_eq!(u.at(), (0, 0, 4.0));
+    u.key(Key::H);
+    u.app.pad_down(Button::Y, u.now);
+    assert!(wait(&mut u, 1.0).is_empty() && u.at() == (0, 0, 4.0));
+    u.app.pad_up(Button::Y, u.now);
+}
+
+/// Follow takes the cursor along while a song plays: from a note's fx slot onto a row whose note has no such slot, it
+/// leaves the slot (drawing it crashed, found by fuzz_marks_play, 2026-12-19).
+#[test]
+fn follow_leaves_an_fx_slot_the_next_bar_doesnt_have() {
+    let mut s = song();
+    s.patterns[0][0].notes.get_mut(&0).unwrap().fx = vec![Fx { kind: FxKind::Ret, val: 4 }];
+    let mut app = App::new(s);
+    app.go_to(Area::Pattern); app.set_row(0); app.cur_fx = Some(1);
+    app.toggle_play(1.0);
+    let mut c = Canvas::new(view::W, view::H, 1.0);
+    for i in 0..60 {                                          // three seconds: into bar 2
+        let now = 1.0 + i as f64 * 0.05;
+        app.update(now);
+        view::draw(&mut c, &app, now);
+    }
+    assert_eq!((app.seq_cur, app.cur_fx), (1, None));
 }

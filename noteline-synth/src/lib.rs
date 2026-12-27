@@ -15,6 +15,8 @@ mod params;
 mod macro_osc;
 mod beside;
 pub use beside::Beside;
+mod blown;
+pub use blown::Blown;
 mod wavetable;
 mod presets;
 mod steps;
@@ -23,6 +25,7 @@ mod inst;
 mod voice;
 mod xfade;
 pub mod multi;
+mod phys;
 mod capture;
 pub use capture::{capture_render, capture_song};
 
@@ -32,11 +35,12 @@ use presets::{Art, PLAIN};
 
 use dsp::*;
 use drums::Kit;
+use noteline_core::delays;
 use reverb::Reverb;
 
 /// What a channel plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Patch { Off, Lead, Guitar, Bass, Drums, Clean, Fretless, Synth, Macro, Wave, Chip, Keys, Multi }
+pub enum Patch { Off, Lead, Guitar, Bass, Drums, Clean, Fretless, Synth, Macro, Wave, Chip, Keys, Multi, Wind }
 
 impl Patch {
     /// By the name the song uses (`SOUNDS` in noteline-core): "lead", "guitar", "bass", "drums".
@@ -44,7 +48,7 @@ impl Patch {
         match s {
             "lead" => Patch::Lead, "guitar" => Patch::Guitar, "bass" => Patch::Bass, "drums" => Patch::Drums,
             "clean" => Patch::Clean, "fretless" => Patch::Fretless, "synth" => Patch::Synth, "macro" => Patch::Macro, "wave" => Patch::Wave,
-            "chip" => Patch::Chip, "keys" => Patch::Keys, "multi" => Patch::Multi, _ => Patch::Off,
+            "chip" => Patch::Chip, "keys" => Patch::Keys, "multi" => Patch::Multi, "wind" => Patch::Wind, _ => Patch::Off,
         }
     }
 }
@@ -83,7 +87,7 @@ pub(crate) struct Tone {
     /// level after the amp, and the channel's place left (-1) to right (1)
     gain: f32, pan: f32,
     /// delay: mix, feedback, time in beats; reverb send
-    delay: DelaySet, delay_beats: f32, delay_free: f32, send: f32,
+    delay: DelaySet, delay2: SecondDelay, delay_beats: f32, delay_free: f32, send: f32,
     /// the macro sound (`macro_osc`): its model (`params::NO_MODEL` for the other sounds), TIMBRE and
     /// COLOR (0..1), how far the envelope moves TIMBRE (-1..1), crush (0..1)
     model: u8, timbre: f32, color: f32, mov: f32, crush: f32,
@@ -130,6 +134,10 @@ pub(crate) struct Extra {
     osc4: Osc4, para: bool, space: f32, bbd: Bbd,
     /// then: FORMANT on the channel, DRIFT and BREATH on each voice
     formant: FormantSet, drift: Drift, breath: Breath,
+    /// 2026-12-23: what a wind controller's breath and thumb plate do
+    wind: WindSet,
+    /// BODY, in the amp: a guitar's and its speaker's, the same whatever note is played: full up to `hz`, `db` less from there on
+    body: Bell,
 }
 pub(crate) const NO_EXTRA: Extra = Extra {
     fm_fb: 0.0, fm2: 0.0, fm2_ratio: 1.0, fm2_stack: true, fm2_env: 0.0, fm2_decay: 0.3,
@@ -140,6 +148,7 @@ pub(crate) const NO_EXTRA: Extra = Extra {
     osc4: Osc4 { level: 0.0, wave: 0, interval: 7.0 }, para: false, space: 0.0, bbd: Bbd { tone: 1.0, spread: 0.0, wow: 0.0, drive: 0.0 },
     formant: FormantSet { mix: 0.0, vowel: 0.0, shift: 0.0, reso: 0.5 }, drift: Drift { pitch: 0.0, filter: 0.0, speed: 0.3, random_phase: false },
     breath: Breath { level: 0.0, tone: 2500.0, focus: 0.3, key: 0.5, attack: 0.02, decay: 0.3, sustain: 0.3 },
+    wind: WindSet { level: 0.0, drive: 0.0, cut: 0.0, vib: 0.0, edge: 0.0, to: Route::OFF }, body: Bell { db: 0.0, hz: 1180.0 },
 };
 
 /// A bell in the amp's EQ: its gain (dB) at a frequency (Hz).
@@ -147,7 +156,7 @@ pub(crate) const NO_EXTRA: Extra = Extra {
 pub(crate) struct Bell { pub db: f32, pub hz: f32 }
 /// The channel's delay: how much of it is heard (0..1, ON included) and its feedback (0..1).
 #[derive(Clone, Copy)]
-pub(crate) struct DelaySet { pub mix: f32, pub fb: f32 }
+pub(crate) struct DelaySet { pub mix: f32, pub fb: f32, /** STEP BACK: how much softer the echoes are while notes follow each other (0..1) */ pub duck: f32 }
 /// FILTER 2's settings: the high pass at BASE (Hz), the low pass WIDTH octaves above it.
 #[derive(Clone, Copy)]
 pub(crate) struct Band { pub base: f32, pub width: f32 }
@@ -169,6 +178,9 @@ pub(crate) struct Osc4 { pub level: f32, pub wave: u8, pub interval: f32 }
 /// CHORUS: mix (0..1), rate (Hz), depth (0..1).
 #[derive(Clone, Copy)]
 pub(crate) struct ChorusSet { pub mix: f32, pub rate: f32, pub depth: f32 }
+/// The second delay patch: which (0 none, then `delays::PATCHES`), how much of it (0..1), beside the first or after it.
+#[derive(Clone, Copy)]
+pub(crate) struct SecondDelay { pub patch: u8, pub mix: f32, pub beside: bool }
 /// PHASER: mix, rate (Hz), depth, feedback (0..1).
 #[derive(Clone, Copy)]
 pub(crate) struct PhaserSet { pub mix: f32, pub rate: f32, pub depth: f32, pub fb: f32 }
@@ -196,7 +208,40 @@ pub(crate) struct Drift { pub pitch: f32, pub filter: f32, pub speed: f32, pub r
 #[derive(Clone, Copy)]
 pub(crate) struct Breath { pub level: f32, pub tone: f32, pub focus: f32, pub key: f32, pub attack: f32, pub decay: f32, pub sustain: f32 }
 
+/// WIND: what the breath (CC 2, 0..1; full until the first one comes, so a sound without a wind controller is as designed)
+/// does to the level after the amp and into it (`floor`s), the filter (octaves above CUTOFF) and one more setting; `vib`: the
+/// plate (CC 11), semitones up.
+#[derive(Clone, Copy)]
+pub(crate) struct WindSet { pub level: f32, pub drive: f32, pub cut: f32, pub vib: f32, /** SLUR EDGE: how much a slurred note is marked (0..1) */ pub edge: f32, pub to: Route }
+impl WindSet {
+    /// SLUR EDGE as a slur comes, `since` seconds after the note before it: all of it, lighter in a quick run and hardly any after
+    /// a fingering half way (the EWI sends each one). What an earlier slur left goes on (it began again from nothing: a click).
+    pub fn mark(m: &mut [f32; 2], since: f32) { m[0] = m[0].max((since / 0.12).min(1.0)); }
+    /// A sample of it: `m[1]` is up in about 6 ms, gone in about 100.
+    pub fn edge(m: &mut [f32; 2], sr: f32) {
+        m[1] += (m[0] - m[1]) / (0.004 * sr);
+        m[0] -= m[0] / (0.035 * sr);
+        if m[0] < 1e-4 && m[1] < 1e-4 { *m = [0.0; 2]; }
+    }
+    /// What `gain` adds to the breath, for no breath to be `db` under all of it (0: the breath does nothing).
+    pub fn floor(db: f32) -> f32 { if db <= 0.0 { return 0.0; } let q = 10f32.powf(-db / 60.0); q / (1.0 - q) }
+    /// The level at breath `b`: a cube, as loudness goes, so a crescendo sounds even.
+    pub fn gain(floor: f32, b: f32) -> f32 { if floor <= 0.0 { return 1.0; } let x = (floor + b) / (floor + 1.0); x * x * x }
+    /// LEVEL's own: the same, and gone in the last tenth of the breath, so a soft note comes from nothing and goes back to it
+    /// (it began and ended with a step, 28 dB down: heard as a click on every quiet note).
+    pub fn level_at(floor: f32, b: f32) -> f32 { let x = (b * 10.0).min(1.0); Self::gain(floor, b) * x * (2.0 - x) }
+    /// How far the breath has opened the filter (0..1 of FILTER's octaves): slower while it is soft, where each step is heard most.
+    pub fn open(b: f32) -> f32 { b * (0.65 + 0.35 * b) }
+    /// How long the breath takes to get to a value `d` away (seconds): 4 ms for a real move, up to 36 for the one or two steps a
+    /// quiet breath trembles by, which would flutter in the tone.
+    pub fn lag(d: f32) -> f32 { let s = d * (127.0 / 2.5); 0.004 + 0.032 / (1.0 + s * s) }
+    pub fn on(&self) -> bool { self.level > 0.0 || self.drive > 0.0 || self.cut > 0.0 || self.vib > 0.0 || (self.to.dest != 0 && self.to.depth != 0.0) }
+}
 
+impl Tone {
+    /// The longest its echoes may keep silent (s) but for the tempo's: a free time, or two patches in a row (half a second each at most).
+    fn longest(&self) -> f32 { if self.delay2.patch > 0 { self.delay_free.max(1.0) } else { self.delay_free } }
+}
 fn tone(p: Patch) -> Tone {
     let defaults = |_: &noteline_core::sound::SoundParam| None;
     match p {
@@ -205,6 +250,8 @@ fn tone(p: Patch) -> Tone {
     }
 }
 
+/// Breath and plate before any came: all the breath, the plate at rest.
+const NO_WIND: [f32; 2] = [1.0, 0.0];
 /// The plucked string's level against the other waves.
 const STRING_LVL: f32 = 0.35;
 /// Where a fresh voice's oscillators start (the unison copies spread, so they don't start as one).
@@ -215,6 +262,9 @@ fn fall_coef(tau: f32, sr: f32) -> f32 { if tau > 0.0 { (-1.0 / (tau * sr)).exp(
 #[derive(Clone)]
 struct Voice {
     note: u8, held: bool, vel: f32, age: u64, t: f32,
+    /// the note as everything but the pitch follows it (KEY, the waves' tone, the level by the note) and the velocity it is on its
+    /// way to: a note changed while the voice sounds moves them within `voice::SETTLE`, in one sample it was a click
+    kn: f32, vel_to: f32,
     /// phases: the main wave's copies (the last: an articulation's layer), OSC 3, FM; the sync masters
     ph: [f32; 8], ph3: f32, fm_ph: f32, mph: [f32; 7],
     env: Adsr,
@@ -228,6 +278,8 @@ struct Voice {
     mute: f32, dead: bool, art: Art,
     /// the macro sound's oscillator
     mac: macro_osc::MacroState,
+    /// the bowed string or the reed's pipe (`phys`)
+    phys: phys::Phys,
     /// the wave sound's oscillators and formants
     wt: wavetable::WaveState,
     /// the noise waves' shift registers: the main wave's copies, OSC 3's
@@ -263,10 +315,10 @@ struct Voice {
 
 impl Voice {
     /// With the macro sound's string ready (made once, so a channel can take any sound while playing).
-    fn new(sr: f32) -> Voice { Voice { mac: macro_osc::MacroState::new(sr), fl: voice::Filters::new(sr), ..Voice::blank() } }
+    fn new(sr: f32) -> Voice { Voice { mac: macro_osc::MacroState::new(sr), phys: phys::Phys::new(sr), fl: voice::Filters::new(sr), ..Voice::blank() } }
     fn blank() -> Voice {
-        Voice { note: 0, held: false, vel: 0.0, age: 0, t: 0.0, ph: PH0, ph3: 0.66, fm_ph: 0.0, mph: [0.0; 7], goff: 0.0, gk: 0.0, soff: 0.0, sk: 0.0,
-            rel_t: -1.0, mute: 0.0, dead: false, art: PLAIN, env: Adsr::default(), fl: voice::Filters::default(), mac: Default::default(), wt: Default::default(),
+        Voice { note: 0, held: false, vel: 0.0, kn: 0.0, vel_to: 0.0, age: 0, t: 0.0, ph: PH0, ph3: 0.66, fm_ph: 0.0, mph: [0.0; 7], goff: 0.0, gk: 0.0, soff: 0.0, sk: 0.0,
+            rel_t: -1.0, mute: 0.0, dead: false, art: PLAIN, env: Adsr::default(), fl: voice::Filters::default(), mac: Default::default(), phys: Default::default(), wt: Default::default(),
             lfsr: [1; 8], lfsr3: 1,
             lph: [0.0; 3], lrnd: [0.0; 3], lhold: [0.0; 3], at: 0.0, fx_n: 0.0, fx_v: (0.0, 0.0), menv: [Adsr::default(); 3], ft: 0.0, fm_y: 0.0, fm2_ph: 0.0, sph: 0.0, nrnd: 0.0, ph4: 0.4, drift: [0.0; 8], aim: [0.0; 8], till: 0.0, bf: Svf::default(), bfg: (f32::NAN, 0.0), benv: Adsr::default(), vib: voice::Vib::default(), smp: Default::default(), tn: 0, ftn: 0, rn: 0, watch: false, seen: voice::Seen::default(), xf: Default::default() }
     }
@@ -281,10 +333,11 @@ impl Voice {
     }
     /// Silent and from the top, its buffers kept (nothing allocated: this runs on the audio thread).
     fn reset(&mut self) {
-        let (mut mac, mut fl) = (std::mem::take(&mut self.mac), std::mem::take(&mut self.fl));
+        let (mut mac, mut fl, mut phys) = (std::mem::take(&mut self.mac), std::mem::take(&mut self.fl), std::mem::take(&mut self.phys));
         mac.reset();
+        phys.reset();
         fl.clear(true);
-        *self = Voice { mac, fl, ..Voice::blank() };
+        *self = Voice { mac, fl, phys, ..Voice::blank() };
     }
 }
 
@@ -297,7 +350,7 @@ struct Chan {
     amp: Amp,
     comp: Comp,
     chorus: Chorus,
-    delay: Delay,
+    delay: Delay, delay2: Delay,
     gate: Gate,
     double: Double,
     phaser: Phaser,
@@ -334,8 +387,13 @@ struct Chan {
     watched: bool,
     /// when its last note started (`Synth::samples`)
     on_at: u64,
+    /// samples since the note last changed (struck or slid to); SLUR EDGE: what a slur gave it, and how much is heard of it now; how
+    /// far the echoes have stepped back (0..1)
+    changed: usize, mark: [f32; 2], back: f32,
     /// CC 1, the mod wheel (0..1): MOD 2's WHEEL
     wheel: f32,
+    /// WIND: the breath (CC 2) and the plate (CC 11), 0..1, as sent and smoothed; when the breath last came (`Synth::samples`)
+    wind: [f32; 2], wind_s: [f32; 2], wind_at: u64,
     /// the multi sound: the multisample it plays (borrowed from `multi::bank`, which stays its owner), a hash of the
     /// song's path for it (0: none yet), and the round-robin count
     multi: Option<std::sync::Arc<multi::Multi>>, multi_at: u64, turn: u32,
@@ -348,7 +406,7 @@ struct Chan {
 impl Chan {
     fn new(sr: f32) -> Chan {
         let t = tone(Patch::Off);
-        Chan { patch: Patch::Off, tone: t, voices: (0..POLY + xfade::EXTRA).map(|_| Voice::new(sr)).collect(), kit: Kit::new(sr), amp: Amp::new(sr, &t), comp: Comp::default(), chorus: Chorus::new(sr), delay: Delay::new(sr), gate: Gate::default(), double: Double::new(sr), phaser: Phaser::default(), flanger: Flanger::new(sr), wah: Wah::default(), rotary: Rotary::new(sr), para: voice::Filters::new(sr), form: Formant::default(), wheel: 0.0, idle: usize::MAX / 2, bend: 0.0, bend_s: 0.0, last_note: 0.0, since_off: usize::MAX / 2, art_mute: 0.0, art_dead: false, art_kind: 0, preset: 0, cc_over: Vec::with_capacity(32), crush_n: 0.0, crush_v: (0.0, 0.0), stack: [0; 8], stack_vel: [0.0; 8], gain_d: 0.0, gain_to: 0.0, n_stack: 0, sorted: [0; 8], lph: [0.0; 3], lrnd: [0.0; 3], at: 0.0, post: [0.0; 6], fx_n: 0.0, fx_v: (0.0, 0.0), watched: false, on_at: 0, multi: None, multi_at: 0, turn: 0, fade: Default::default(), fin: Default::default(), xf_next: None }
+        Chan { patch: Patch::Off, tone: t, voices: (0..POLY + xfade::EXTRA).map(|_| Voice::new(sr)).collect(), kit: Kit::new(sr), amp: Amp::new(sr, &t), comp: Comp::default(), chorus: Chorus::new(sr), delay: Delay::new(sr), delay2: Delay::new(sr), gate: Gate::default(), double: Double::new(sr), phaser: Phaser::default(), flanger: Flanger::new(sr), wah: Wah::default(), rotary: Rotary::new(sr), para: voice::Filters::new(sr), form: Formant::default(), wheel: 0.0, wind: NO_WIND, wind_s: NO_WIND, wind_at: 0, idle: usize::MAX / 2, bend: 0.0, bend_s: 0.0, last_note: 0.0, since_off: usize::MAX / 2, art_mute: 0.0, art_dead: false, art_kind: 0, preset: 0, cc_over: Vec::with_capacity(32), crush_n: 0.0, crush_v: (0.0, 0.0), stack: [0; 8], stack_vel: [0.0; 8], gain_d: 0.0, gain_to: 0.0, n_stack: 0, sorted: [0; 8], lph: [0.0; 3], lrnd: [0.0; 3], at: 0.0, post: [0.0; 6], fx_n: 0.0, fx_v: (0.0, 0.0), watched: false, on_at: 0, changed: usize::MAX, mark: [0.0; 2], back: 0.0, multi: None, multi_at: 0, turn: 0, fade: Default::default(), fin: Default::default(), xf_next: None }
     }
     /// A key goes down: on top of those held (once; the oldest goes when eight are down).
     fn press(&mut self, n: u8, vel: f32) {
@@ -389,6 +447,7 @@ impl Chan {
         self.kit.echo_clear();
         self.chorus.clear();
         self.delay.clear();
+        self.delay2.clear();
         self.double.clear();
         self.phaser.clear();
         self.flanger.clear();
@@ -407,6 +466,7 @@ impl Chan {
         self.comp = Comp::default();
         self.chorus.clear();
         self.delay.clear();
+        self.delay2.clear();
         self.gate = Gate::default();
         self.double.clear();
         self.phaser.clear();
@@ -416,6 +476,7 @@ impl Chan {
         self.para.clear(true);
         self.form = Formant::default();
         self.wheel = 0.0;
+        (self.wind, self.wind_s, self.wind_at) = (NO_WIND, NO_WIND, 0);
         (self.multi, self.multi_at, self.turn) = (None, 0, 0);
         (self.fade, self.fin, self.xf_next) = (Default::default(), Default::default(), None);
         (self.idle, self.since_off) = (usize::MAX / 2, usize::MAX / 2);
@@ -463,23 +524,34 @@ impl Chan {
         let (mut x, mut y, mut any) = (0.0f32, 0.0f32, false);
         let t = c.tone;
         c.bend_s += (c.bend - c.bend_s) * (1.0 - (-1.0 / (0.004 * sr)).exp());   // no zipper between bend steps
+        // (the breath and the plate too: 7 bits over 4 octaves of cutoff would be heard stepping)
+        if c.wind_s != c.wind { for i in 0..2 { let d = c.wind[i] - c.wind_s[i]; let k = 1.0 / (if i == 0 { WindSet::lag(d) } else { 0.004 } * sr); c.wind_s[i] = if d.abs() < 1e-5 { c.wind[i] } else { c.wind_s[i] + d * k }; } }
+        let into = WindSet::gain(t.x.wind.drive, c.wind_s[0]);
         c.since_off = c.since_off.saturating_add(1);
+        c.changed = c.changed.saturating_add(1);
+        // STEP BACK: at once as the note changes, back again when it has been held for a while, sooner when it is over
+        if t.delay.duck > 0.0 || c.back > 0.0 {
+            let playing = c.voices.iter().any(|v| v.held) && (t.x.wind.level <= 0.0 || c.wind_s[0] > 0.04);
+            c.back = noteline_core::sound::step_back(c.back, t.delay.duck, playing, c.changed, sr);
+        }
+        let edge = if c.mark != [0.0; 2] { WindSet::edge(&mut c.mark, sr); t.x.wind.edge * c.mark[1] } else { 0.0 };
         let srate = steps::rate(t.speed, beat);
         let modding = t.menv.iter().any(|e| e.dest != 0) || t.lfo.iter().any(|l| l.dest != 0) || (t.vel_mod.dest != 0 && t.vel_mod.depth != 0.0) || (t.at_mod.dest != 0 && t.at_mod.depth != 0.0)
-            || t.x.key_mod.dest != 0 || t.x.rnd_mod.dest != 0 || t.x.mw_mod.dest != 0;
+            || t.x.key_mod.dest != 0 || t.x.rnd_mod.dest != 0 || t.x.mw_mod.dest != 0 || (t.x.wind.to.dest != 0 && t.x.wind.to.depth != 0.0);
         if !modding { c.post = [0.0; 6]; }
         // the newest voice drives the FX after the filter (they are the channel's)
         let newest = c.voices.iter().enumerate().filter(|(_, v)| v.env.active()).max_by_key(|(_, v)| v.age).map_or(usize::MAX, |(i, _)| i);
         let (mut px, mut py, mut pf) = (0.0f32, 0.0f32, None);
         let held = c.multi.take();
-        let f = voice::Frame { t: &t, sr, beat, srate, linc, modding, bend: c.bend_s, at: c.at, wheel: c.wheel, lph: c.lph, lrnd: c.lrnd, multi: held.as_deref() };
+        let f = voice::Frame { t: &t, sr, beat, srate, linc, modding, bend: c.bend_s, at: c.at, wheel: c.wheel, wind: c.wind_s, edge, lph: c.lph, lrnd: c.lrnd, multi: held.as_deref() };
         for vi in 0..c.voices.len() {
             if !c.voices[vi].env.active() { continue; }
             any = true;
             let step = (c.voices[vi].t * srate) as usize;
             // CHORD: the held key whose turn it is (none held: the last one, ringing out)
-            if t.chord != 0 { if let Some(n) = c.chord_note(t.chord, step) { c.voices[vi].note = n; } }
+            if t.chord != 0 { if let Some(n) = c.chord_note(t.chord, step) { c.voices[vi].note = n; c.voices[vi].kn = n as f32; } }
             let v = &mut c.voices[vi];
+            v.settle_note(sr);
             v.watch = c.watched && vi == newest;
             let sv = voice::StepVals::of(&t, step);
             let md = v.modulation(&f, noise);
@@ -493,7 +565,7 @@ impl Chan {
             let fs = voice::FiltSet::of(&t, &md, fc, sr);
             if v.watch { v.seen = voice::Seen { fc, res: fs.res, fe, bhz: fs.bhz, bwid: fs.bwid, ..v.seen }; }
             let xg = v.fade();
-            let amp = v.amp(&t, &md, e, sv.vol, &p) * xg;
+            let amp = v.amp(&t, &md, e, sv.vol, &p, edge) * xg * into;
             if v.dead { let n = noise.next() * 0.6 * (-v.t / 0.006).exp(); ol += n; or += n; }   // the pick's chk
             // FX before the filter, on this voice (FX ROUTE pre)
             if t.pre != 0 {
@@ -514,7 +586,7 @@ impl Chan {
                 x += fl * amp * pl;
                 y += fr * amp * pr;
             }
-            if let Some(b) = v.breath(&t, &md, rel, sr, noise) { x += b * xg * pl; y += b * xg * pr; }
+            if let Some(b) = v.breath(&t, &md, rel, sr, noise) { let b = b * into; x += b * xg * pl; y += b * xg * pr; }
             if let Some(ck) = v.click(noise) { x += ck * xg; y += ck * xg; }
             v.tick_time(sr);
         }
@@ -562,10 +634,13 @@ impl Chan {
         let WahSet { mix: wm, sens: ws, base: wb, range: wr, reso: wq, mode: wmode } = c.tone.x.wah;
         if wm > 0.0 { (x, y) = c.wah.tick(x, y, wm, ws, wb, wr, wq, (wmode & 1 == 0) as u8, wmode >= 2, c.post[3], sr); }
         // the channel's amp, compressor, chorus, then its delay
+        if c.amp.body_set.db > 0.0 { c.amp.body_for(440.0 * 2f32.powf((c.last_note + c.bend_s - 69.0) / 12.0), sr); }
         let (ax, ay) = c.amp.tick(x, y);
         c.tone.gain += c.gain_d;
         let (ax, ay) = c.comp.tick(ax * c.tone.gain, ay * c.tone.gain, c.tone.comp, sr);
         let (ax, ay) = c.gate.tick(ax, ay, c.tone.gate, sr);
+        // WIND's LEVEL: after the amp and the compressor (they don't even it out), before the delay (what was played rings on)
+        let (ax, ay) = if c.tone.x.wind.level > 0.0 { let g = WindSet::level_at(c.tone.x.wind.level, c.wind_s[0]); (ax * g, ay * g) } else { (ax, ay) };
         let (ax, ay) = c.double.tick(ax, ay, c.tone.double, sr);
         // the phaser, then the flanger (as pedals before the chorus)
         let PhaserSet { mix: pm, rate: pr, depth: pd_, fb: pf } = c.tone.x.phaser;
@@ -577,14 +652,36 @@ impl Chan {
         // ROTARY: the speaker that spins, after the chorus (its speed: SPEED plus the modulation, the mod wheel's say)
         let RotarySet { mix: rm, speed: rs, depth: rd, width: rw } = c.tone.x.rotary;
         let (ax, ay) = if rm > 0.0 { c.rotary.tick(ax, ay, rm, rs + c.post[4], rd, rw, sr) } else { (ax, ay) };
-        let DelaySet { mix, fb } = c.tone.delay;
+        let DelaySet { mix, fb, .. } = c.tone.delay;
+        let far = 1.0 - c.back;
         let (ex, ey) = if mix > 0.0 && c.patch != Patch::Drums {
             // BBD: darker repeats, a wider right side, a wobbling time (else the clean delay, as before)
             let bbd = c.tone.x.bbd;
             let secs = params::delay_secs(c.tone.delay_beats, c.tone.delay_free, beat);
-            let (a, b) = if !bbd.plain() { c.delay.tick_bbd(ax, ay, secs, fb, sr, c.tone.d_mode, bbd) } else { c.delay.tick(ax, ay, secs, fb, sr, c.tone.d_mode) };
-            (ax + a * mix, ay + b * mix)
+            if let Some(p) = delays::patch(c.tone.d_mode as usize) {
+                // (one that is mostly its delays is the sound itself: they step back only as far as the note is there too)
+                let far = 1.0 - c.back * (p.direct / p.effect.max(p.direct).max(0.1));
+                c.delay.tick_bands(ax, ay, c.tone.d_mode, p, mix, sr, bbd.tone, bbd.wow, far, false)
+            } else {
+            let (a, b) = if c.tone.d_mode >= 3 { c.delay.tick_eight(ax, ay, secs, fb, sr, c.tone.d_mode == 4, bbd.tone, bbd.wow, far) } else {
+                let (a, b) = if !bbd.plain() { c.delay.tick_bbd(ax, ay, secs, fb, sr, c.tone.d_mode, bbd) } else { c.delay.tick(ax, ay, secs, fb, sr, c.tone.d_mode) };
+                (a * far, b * far)
+            };
+            (ax + a * mix, ay + b * mix) }
         } else { (ax, ay) };
+        // a second patch: what came out of the first through it too, or the note, both side by side
+        let two = c.tone.delay2;
+        let (ex, ey) = if let Some(p) = delays::of(delays::SECOND, two.patch as usize) {
+            let bbd = c.tone.x.bbd;
+            let far = 1.0 - c.back * (p.direct / p.effect.max(p.direct).max(0.1));
+            let (ix, iy) = if two.beside { (ax, ay) } else { (ex, ey) };
+            let (sx, sy) = c.delay2.tick_bands(ix, iy, delays::PLAIN as u8 + two.patch - 1, p, two.mix, sr, bbd.tone, bbd.wow, far, !two.beside);
+            if two.beside {
+                let one = delays::patch(c.tone.d_mode as usize).map_or(1.0, |_| if mix > 0.0 { c.delay.note() } else { 1.0 });
+                let (a, b, note) = delays::beside(one, mix, c.delay2.note(), two.mix);
+                (a * ex + b * sx - note * ax, a * ey + b * sy - note * ay)
+            } else { (sx, sy) }
+        } else { (ex, ey) };
         let p = c.tone.pan;
         let (ex, ey) = if p == 0.0 { (ex, ey) } else { (ex * (1.0 - p).min(1.0), ey * (1.0 + p).min(1.0)) };   // balance
         (ex, ey)
@@ -595,6 +692,7 @@ impl Chan {
     fn note_on(&mut self, note: u8, vel: f32, art: Art, clock: u64, sr: f32, noise: &mut Noise) {
         let c = self;
         c.press(note, vel);
+        let since = std::mem::take(&mut c.changed);
         let own = c.xf_next.take();                              // this note's own crossfade fx, whatever becomes of it: never the next one's
         // CHORD: one voice plays the held keys in turn; a key going down while it plays joins the turns
         if c.tone.chord != 0 && c.voices.iter().any(|v| v.env.active() && v.held) { return; }
@@ -603,8 +701,10 @@ impl Chan {
         let mono = c.tone.mono || c.tone.chord != 0;
         // NOTES: those let go this moment fade out under it, and it fades in (its time; 0: struck as ever)
         let cross = if art.legato { 0.0 } else { c.cross_notes(own, sr) };
+        // (a wind controller may send the old note's off just before the new one's on: with the breath going on, that is a slur too)
+        let wind = mono && c.tone.x.wind.on();
         if art.legato || mono {
-            let live = c.voices.iter().enumerate().filter(|(_, v)| v.env.active() && (v.held || (art.legato && v.rel_t < 0.03 && !v.xf.out()))).max_by_key(|(_, v)| v.age).map(|(i, _)| i);
+            let live = c.voices.iter().enumerate().filter(|(_, v)| v.env.active() && (v.held || ((art.legato && v.rel_t < 0.03 || wind && v.rel_t < 0.012) && !v.xf.out()))).max_by_key(|(_, v)| v.age).map(|(i, _)| i);
             if let Some(i) = live {
                 let v = &mut c.voices[i];
                 v.goff += v.note as f32 - note as f32;
@@ -614,9 +714,11 @@ impl Chan {
                 for e in &mut v.menv { e.hold(); }
                 v.benv.hold();
                 c.last_note = note as f32;
+                WindSet::mark(&mut c.mark, since as f32 / sr);
                 return;
             }
         }
+        c.mark[0] = 0.0;      // struck: what is left of a slur's edge goes
         // the same key again: that voice starts over; else a free one, else the oldest (MONO: the one voice, the
         // newest still sounding)
         let i = if cross > 0.0 { c.cross_voice() } else if mono { c.voices.iter().enumerate().filter(|(_, v)| v.env.active()).max_by_key(|(_, v)| v.age).map_or(0, |(i, _)| i) } else {
@@ -672,7 +774,7 @@ impl Chan {
                 None => { v.let_go(); }
             }
         }
-        if let Some(b) = back { c.last_note = b as f32; }
+        if let Some(b) = back { c.last_note = b as f32; WindSet::mark(&mut c.mark, std::mem::take(&mut c.changed) as f32 / sr); }
     }
 }
 
@@ -717,6 +819,8 @@ pub struct Synth {
     quiet: usize,
     /// the sounds on their way out, the settings on their way (CROSSFADE)
     cross: xfade::Cross,
+    /// played by a wind controller alone (`Rig`): no breath is no breath, not a pattern's note after someone stopped blowing
+    pub(crate) blown: bool,
 }
 
 impl Synth {
@@ -727,7 +831,7 @@ impl Synth {
         params::prepare();
         multi::bank::start();
         let sr = sample_rate.max(8000.0);
-        Synth { sr, chans: (0..16).map(|_| Chan::new(sr)).collect(), reverb: Reverb::new(sr), bpm: 120.0, free_delay: 0.0, clock: 0, samples: 0, followed: 0, noise: Noise(0x1234_5678), wet: 1.0, master: 1.0, mset: params::MasterSet::default(), glue_comp: Comp::default(), meq: [Biquad::default(); 4], eq_on: false, glue_k: (0.0, 0.0, 0.75), rev_at: 0, pre_peak: 0.0, vals: Box::new([[0.0; MAX_PARAMS]; 17]), set_print: None, meters: noteline_core::sound::new_meters(), held: [0.0; 17], live_last: [0.0; noteline_core::sound::LIVE_VALS], ext_peak: [0.0; 16], ins: Box::new(InsBufs::new()), quiet: usize::MAX / 2, cross: xfade::Cross::new(sr) }
+        Synth { sr, chans: (0..16).map(|_| Chan::new(sr)).collect(), reverb: Reverb::new(sr), bpm: 120.0, free_delay: 0.0, clock: 0, samples: 0, followed: 0, noise: Noise(0x1234_5678), wet: 1.0, master: 1.0, mset: params::MasterSet::default(), glue_comp: Comp::default(), meq: [Biquad::default(); 4], eq_on: false, glue_k: (0.0, 0.0, 0.75), rev_at: 0, pre_peak: 0.0, vals: Box::new([[0.0; MAX_PARAMS]; 17]), set_print: None, meters: noteline_core::sound::new_meters(), held: [0.0; 17], live_last: [0.0; noteline_core::sound::LIVE_VALS], ext_peak: [0.0; 16], ins: Box::new(InsBufs::new()), quiet: usize::MAX / 2, cross: xfade::Cross::new(sr), blown: false }
     }
     pub fn sample_rate(&self) -> f32 { self.sr }
     /// Write the levels into the app's meters (`App::meters`); call it with them before rendering.
@@ -757,6 +861,8 @@ impl Synth {
                 c.idle = 0;
                 c.on_at = self.samples;
                 if c.patch == Patch::Drums { c.xf_next = None; c.kit.hit(msg[1], vel, &mut self.noise, &art); return; }
+                // the breath left at nothing by a wind controller that was played here a while ago: this note is somebody else's
+                if c.wind[0] == 0.0 && !self.blown && self.samples - c.wind_at > (self.sr * 0.25) as u64 { c.wind[0] = 1.0; }
                 self.clock += 1;
                 c.note_on(msg[1], vel, art, self.clock, self.sr, &mut self.noise);
             }
@@ -772,8 +878,11 @@ impl Synth {
             0xB0 if msg[1] == noteline_core::player::ART_XFADE => c.xf_next = Some(msg[2] as f32 / 10.0),
             // CC 1 drives MOD 2's WHEEL when it goes somewhere (else VIBRATO, as before)
             0xB0 if msg[1] == 1 && c.tone.x.mw_mod.dest != 0 => c.wheel = msg[2] as f32 / 127.0,
+            // a wind controller's breath and its plate (WIND); neither drives anything else
+            0xB0 if msg[1] == 2 => { c.wind[0] = msg[2] as f32 / 127.0; c.wind_at = self.samples; }
+            0xB0 if msg[1] == 11 => c.wind[1] = msg[2] as f32 / 127.0,
             // reset all controllers (sent when a song is loaded): what CCs drove goes back to the song's settings
-            0xB0 if msg[1] == 121 => { c.art_mute = 0.0; c.art_dead = false; c.art_kind = 0; c.bend = 0.0; c.at = 0.0; c.wheel = 0.0; c.xf_next = None; if !c.cc_over.is_empty() { c.cc_over.clear(); self.apply_ch(ch); } }
+            0xB0 if msg[1] == 121 => { c.art_mute = 0.0; c.art_dead = false; c.art_kind = 0; c.bend = 0.0; c.at = 0.0; c.wheel = 0.0; c.wind = NO_WIND; c.xf_next = None; if !c.cc_over.is_empty() { c.cc_over.clear(); self.apply_ch(ch); } }
             // all notes off (123): let go, the releases ring; all sound off (120): silent now
             0xB0 if msg[1] == 120 || msg[1] == 123 => {
                 if msg[1] == 120 { for v in &mut c.voices { v.reset(); } c.kit.silence(); } else { for v in &mut c.voices { if v.held { v.let_go(); } } }
@@ -1032,11 +1141,12 @@ impl Synth {
                     // STEPS: the step it is on (the same clock as `tonal`'s)
                     if t.table != 0 || t.chord != 0 { put(snd::LIVE_STEPS, [v.t * steps::rate(t.speed, beat), 0.0, 0.0], Some(true)); }
                 }
-                // MOD: the newest note's velocity and its aftertouch (the key's, else the channel's); MOD 2: its key, its
+                // MOD: the newest note's velocity, its aftertouch (the key's, else the channel's), the breath; MOD 2: its key, its
                 // random value, the wheel
-                put(snd::LIVE_MOD, [v.vel.min(1.0), v.at.max(c.at), 0.0], None);
+                put(snd::LIVE_MOD, [v.vel.min(1.0), v.at.max(c.at), c.wind_s[0]], None);
                 put(snd::LIVE_MOD2, [(v.note as f32 - 60.0) / 48.0, v.nrnd, c.wheel], None);
             }
+            if t.x.wind.on() && (newest.is_some() || awake) { put(snd::LIVE_WIND, [c.wind_s[0], c.wind_s[1], 0.0], None); }
             if let Some(u) = self.crossing(ch) { put(snd::LIVE_CROSS, [u, 0.0, 0.0], Some(true)); }
             // VOICE: how many sound, how many are held, the newest's level
             let (n, held) = c.voices.iter().filter(|v| v.env.active()).fold((0, 0), |(n, h), v| (n + 1, h + v.held as u8));
@@ -1316,6 +1426,8 @@ pub const SHAPES: noteline_core::sound::Shapes = noteline_core::sound::Shapes {
 
 /// One sample of wave `w` (`params::WAVES`): the instruments from their tables (`inst`), the rest as `dsp::wave`.
 fn osc(w: u8, p: f32, dt: f32, pw: f32, sr: f32) -> f32 {
+    // (a bowed string or a reed where only a still wave will do: the one nearest it)
+    let w = if w >= params::PHYS0 { params::INST0 + phys::STILL[((w - params::PHYS0) as usize).min(phys::STILL.len() - 1)] } else { w };
     if w >= params::INST0 { inst::read((w - params::INST0) as usize, p, dt * sr) } else { wave(w, p, dt, pw) }
 }
 
@@ -1379,7 +1491,8 @@ mod tests {
             assert_eq!(DESTS[i], name, "DEST {i}");
         }
         // the wave lists: the instruments after INST0, OSC 4's and SUB's choices by their dsp::wave numbers
-        assert_eq!(&params::WAVES[params::INST0 as usize..], &inst::NAMES[..]);
+        assert_eq!(&params::WAVES[params::INST0 as usize..params::PHYS0 as usize], &inst::NAMES[..]);
+        assert_eq!(&params::WAVES[params::PHYS0 as usize..], &phys::NAMES[..]);
         assert_eq!(&params::WAVES[..params::OSC4_WAVES.len()], &params::OSC4_WAVES[..]);
         for (i, w) in params::SUB_WAVES.iter().enumerate() { assert_eq!(params::WAVES[params::SUB_INDEX[i] as usize], *w); }
     }

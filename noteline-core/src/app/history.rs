@@ -25,8 +25,8 @@ impl App {
         if self.player.playing && (self.settled.0.len() != self.song.patterns.len() || self.settled.0.iter().zip(self.song.patterns.iter()).any(|(a, b)| !a.same(b))) { self.player.key_fx_changed(); }
         self.settle_groups();
         self.follow_seq();
-        let (len, end) = (self.song.seq.len(), self.song.bar_end());
-        for l in [&mut self.player.lock_start, &mut self.player.lock_end] { if l.is_some_and(|(s, t)| s >= len || t >= end) { *l = None; } }
+        let len = self.song.seq.len();
+        for l in [&mut self.player.lock_start, &mut self.player.lock_end] { if l.is_some_and(|(s, t)| s >= len || t >= self.song.slot_end(s)) { *l = None; } }
         self.locks_settled();
         match keep { Some(t) => self.set_row(self.voice(self.cur_v).nearest_row(t)), None => self.clamp_row() }
         self.scroll_cols();

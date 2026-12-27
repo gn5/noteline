@@ -132,6 +132,8 @@ impl Chan {
         (self.stack, self.stack_vel, self.n_stack, self.sorted) = (o.stack, o.stack_vel, o.n_stack, o.sorted);
         (self.bend, self.bend_s, self.last_note, self.on_at) = (o.bend, o.bend_s, o.last_note, o.on_at);
         (self.at, self.wheel, self.lph, self.lrnd) = (o.at, o.wheel, o.lph, o.lrnd);
+        (self.wind, self.wind_s, self.wind_at) = (o.wind, o.wind_s, o.wind_at);
+        self.back = o.back;
         (self.art_mute, self.art_dead, self.art_kind, self.xf_next) = (o.art_mute, o.art_dead, o.art_kind, o.xf_next);
         if self.patch == o.patch {
             self.preset = o.preset;
@@ -206,7 +208,7 @@ impl Cross {
         self.on = any;
     }
     /// The longest free delay among the layers (`Synth::free_delay`).
-    fn free_delay(&self) -> f32 { self.layers.iter().filter(|l| l.on).map(|l| l.c.tone.delay_free).fold(0.0, f32::max) }
+    fn free_delay(&self) -> f32 { self.layers.iter().filter(|l| l.on).map(|l| l.c.tone.longest()).fold(0.0, f32::max) }
     /// A message for the sounds on their way out on `ch`: what ends or bends their notes (the new ones aren't theirs).
     pub fn midi(&mut self, ch: usize, msg: [u8; 3], sr: f32) {
         for l in self.layers.iter_mut().filter(|l| l.on && l.ch == ch) {
@@ -214,6 +216,8 @@ impl Cross {
                 0x80 => l.c.note_off(msg[1], sr),
                 0x90 if msg[2] == 0 => l.c.note_off(msg[1], sr),
                 0xE0 => l.c.bend = bend_of(msg),
+                0xB0 if msg[1] == 2 => l.c.wind[0] = msg[2] as f32 / 127.0,
+                0xB0 if msg[1] == 11 => l.c.wind[1] = msg[2] as f32 / 127.0,
                 0xB0 if msg[1] == 120 => l.on = false,
                 0xB0 if msg[1] == 123 => { for v in &mut l.c.voices { if v.held { v.let_go(); } } l.c.n_stack = 0; }
                 _ => {}
@@ -331,7 +335,7 @@ impl Synth {
         w.0 < (PATIENCE * self.sr) as usize
     }
     fn longest_delay(&mut self) {
-        self.free_delay = self.chans.iter().map(|c| c.tone.delay_free.max(c.kit.set.delay_free)).fold(self.cross.free_delay(), f32::max);
+        self.free_delay = self.chans.iter().map(|c| c.tone.longest().max(c.kit.set.delay_free)).fold(self.cross.free_delay(), f32::max);
     }
 
     /// Another multisample on a channel that plays one: crossed once it is loaded. False: change it as ever (no crossfade, or

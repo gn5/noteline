@@ -64,7 +64,7 @@ pub(super) fn width(kind: usize, room: f32) -> f32 {
     let room = room.max(24.0);
     match kind {
         LIVE_FILTER | LIVE_FILTER2 | LIVE_WAH | LIVE_BREATH | LIVE_OSC | LIVE_OSC3 | LIVE_OSC4 | LIVE_FM | LIVE_FM2 | LIVE_PITCH
-        | LIVE_TIMBRE | LIVE_FX | LIVE_DELAY | LIVE_BBD | LIVE_KIT | LIVE_FORMANT | LIVE_DRIFT | LIVE_STEPS | LIVE_AMP
+        | LIVE_TIMBRE | LIVE_FX | LIVE_DELAY | LIVE_BBD | LIVE_KIT | LIVE_FORMANT | LIVE_DRIFT | LIVE_STEPS | LIVE_AMP | LIVE_WIND
         | LIVE_REVERB | LIVE_EQ | LIVE_MASTER => room.clamp(LIVE_W.min(room), 110.0),
         _ => LIVE_W.min(room),
     }
@@ -378,12 +378,13 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let den = ((1.0 - w * w).powi(2) + (w / (a * q)).powi(2)).sqrt();
                 20.0 * (num / den).log10()
             };
+            let body = BODIES[(v.get("body") as usize).min(BODIES.len() - 1)];
             let eq = |hz: f32| svf_db(2, hz, hp, std::f32::consts::SQRT_2) + bell(hz, 700.0, 0.8, mids) + bell(hz, 3000.0, 1.0, pres)
-                + svf_db(0, hz, cab, 1.0 / 0.7) + svf_db(0, hz, cab * 1.4, 1.0 / 0.6);
+                + svf_db(0, hz, cab, 1.0 / 0.7) + svf_db(0, hz, cab * 1.4, 1.0 / 0.6) + knee_db(hz, body);
             if v.big {
                 let (left, right) = (Rect { w: r.h, ..r }, Rect { x: r.x + r.h + 20.0, w: r.w - r.h - 20.0, ..r });
                 transfer(c, left, v.lit(&["drive"]));
-                response(c, v, right, &eq, v.gc, None, v.lit(&["tight", "mids", "presence", "cabinet"]));
+                response(c, v, right, &eq, v.gc, None, v.lit(&["tight", "mids", "presence", "cabinet", "body"]));
             } else {
                 let sq = Rect { w: r.h, ..r };
                 transfer(c, sq, false);
@@ -691,9 +692,40 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             }
             if v.big { readout(c, v, r, &format!("{count} sounding  {held} held")); }
         }
+        LIVE_WIND => {
+            // from no breath (left) to all of it: the level it gives (filled, -48 dB at the foot) and how far the filter opens
+            // (the line, its octaves of six); the bar on the right is the plate's push on the pitch
+            let (lv, dr, cut, vib) = (v.get("wi_level"), v.get("wi_drive"), v.get("wi_cut"), v.get("wi_vib"));
+            let on = lv > 0.0 || dr > 0.0 || cut > 0.0 || vib > 0.0;
+            let q = Rect { w: r.w - if v.big { 26.0 } else { 9.0 }, ..r };
+            let range = lv + dr;
+            let floor = |db: f32| if db <= 0.0 { f32::INFINITY } else { let k = 10f32.powf(-db / 60.0); k / (1.0 - k) };
+            let db_at = |u: f32| [lv, dr].iter().map(|d| { let f = floor(*d); if f.is_finite() { 60.0 * ((f + u) / (f + 1.0)).log10() } else { 0.0 } }).sum::<f32>();
+            let level = |u: f32| q.ly(0.95 * (1.0 + (db_at(u) + if lv > 0.0 { let x = (u * 10.0).clamp(0.01, 1.0); 20.0 * (x * (2.0 - x)).log10() } else { 0.0 }) / 48.0));
+            let open = |u: f32| q.ly(0.95 * (1.0 - cut * (1.0 - u * (0.65 + 0.35 * u)) / 6.0));
+            c.rect(q.x, q.bottom(), q.w, 1.0, col::GUIDE);
+            let n = if v.big { 48 } else { 16 };
+            let ink = v.ink(on);
+            if range > 0.0 {
+                let step = if v.big { 2.0 } else { 1.5 };
+                let mut x = 0.0;
+                while x < q.w { let y = level(x / q.w); c.rect(q.x + x, y, step, q.bottom() - y, dark(ink, 0.3)); x += step; }
+            }
+            curve(c, q, &level, n, lw, if v.lit(&["wi_level", "wi_drive"]) { col::TEXT } else { dark(ink, 0.7) });
+            if cut > 0.0 || v.big { curve(c, q, &open, 2, lw, if v.lit(&["wi_cut"]) { col::TEXT } else { ink }); }
+            let (bx, bw) = (r.x + r.w - if v.big { 10.0 } else { 4.0 }, if v.big { 10.0 } else { 4.0 });
+            c.rect(bx, r.y, bw, r.h, col::GUIDE);
+            let top = r.h * (vib / 100.0).sqrt();
+            c.rect(bx, r.bottom() - top, bw, top, if v.lit(&["wi_vib"]) { col::TEXT } else { dark(ink, 0.5) });
+            if shown {
+                dot(c, v, q.at(a.clamp(0.0, 1.0)), if cut > 0.0 { open(a) } else { level(a) });
+                if vib > 0.0 && b > 0.0 { dot(c, v, bx + bw / 2.0, r.bottom() - top * b.clamp(0.0, 1.0)); }
+            }
+            if v.big { readout(c, v, r, &format!("no breath {:.0} dB  filter +{cut:.1} oct  plate +{vib:.0} ct", -range)); }
+        }
         LIVE_MOD | LIVE_MOD2 => {
             // each source: how it moves its DEST (a line, the depth its slope), the dot where the newest note's is
-            let srcs: &[(&str, &str, bool, f32)] = if kind == LIVE_MOD { &[("vel_dest", "vel_depth", false, a), ("at_dest", "at_depth", false, b)] }
+            let srcs: &[(&str, &str, bool, f32)] = if kind == LIVE_MOD { &[("vel_dest", "vel_depth", false, a), ("at_dest", "at_depth", false, b), ("wi_dest", "wi_depth", false, cc)] }
                 else { &[("key_dest", "key_depth", true, a), ("rnd_dest", "rnd_depth", true, b), ("mw_dest", "mw_depth", false, cc)] };
             let k = srcs.len() as f32;
             let gap = if v.big { 16.0 } else { 4.0 };
@@ -709,7 +741,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 c.line(ux(x0), rr.sy(x0 * depth), ux(1.0), rr.sy(depth), lw, ink);
                 if shown && on { dot(c, v, ux(now.clamp(x0, 1.0)), rr.sy(now.clamp(x0, 1.0) * depth)); }
                 if v.big {
-                    let label = ["VEL", "AT"].get(i).filter(|_| kind == LIVE_MOD).or_else(|| ["KEY", "RND", "WHEEL"].get(i).filter(|_| kind == LIVE_MOD2)).copied().unwrap_or("");
+                    let label = ["VEL", "AT", "BREATH"].get(i).filter(|_| kind == LIVE_MOD).or_else(|| ["KEY", "RND", "WHEEL"].get(i).filter(|_| kind == LIVE_MOD2)).copied().unwrap_or("");
                     let to = v.params.iter().find(|p| p.key == *dk).and_then(|p| match p.fmt { Fmt::Pick(n) => n.get(dest as usize).copied(), _ => None }).unwrap_or("");
                     c.text(&format!("{label} → {to}"), rr.x + rr.w / 2.0, rr.bottom() + 14.0, Face::R12, if on { col::DIM } else { col::FAINT }, Align::Center);
                 }
@@ -734,6 +766,8 @@ fn echoes(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
     let on = if kit { DRUM_KINDS.iter().any(|k| v.get(&format!("{k}_delay")) > 0.0) } else { mix > 0.0 };
     let (tone, spread, wow, drive) = (v.get("bbd_tone") / 100.0, v.get("bbd_spread") / 100.0, v.get("bbd_wow") / 100.0, v.get("bbd_drive") / 100.0);
     let bbd = !kit && v.params.iter().any(|p| p.key == "bbd_tone") && (tone < 1.0 || spread > 0.0 || wow > 0.0 || drive > 0.0);
+    let patch = if kit { None } else { crate::delays::patch(mode as usize) };
+    let bbd = if patch.is_some() { tone < 1.0 || wow > 0.0 } else { bbd };
     let fb = (v.get("d_fb") / 100.0).min(if bbd { 0.95 + 0.1 * drive } else { 1.05 });
     let (dl, dr) = (beats, beats * if bbd { 1.0 + 0.5 * spread } else { 1.0 });
     const SPAN: f32 = 4.0;
@@ -747,6 +781,25 @@ fn echoes(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             t += if left { dl } else { dr }; if t > SPAN { break; } taps[n] = (t, l, if left { 1 } else { -1 }); n += 1; l *= fb; left = !left; } }
         1 => { for (d, side) in [(dl, 1i8), (dr, -1)] { let (mut t, mut l) = (0.0, first); while n < taps.len() && l > 0.03 {
             t += d; if t > SPAN { break; } taps[n] = (t, l, side); n += 1; l *= fb; } } }
+        // a published patch: each of its delays where it is, its repeats after it
+        _ if patch.is_some() => if let Some(p) = patch {
+            let per = v.app.song.bpm as f32 / 60000.0;
+            let k = first * p.effect / p.effect.max(p.direct);
+            for b in p.bands {
+                let (mut t, mut l) = (b.ms * b.tap / 100.0 * per, k * b.level.abs() / 10.0);
+                while n < taps.len() && l > 0.03 && t <= SPAN {
+                    taps[n] = (t, l, if b.pan > 1.0 { 1 } else if b.pan < -1.0 { -1 } else { 0 });
+                    n += 1; t += b.ms * per; l *= (b.back / 10.0).min(0.95);
+                }
+            }
+        }
+        // eight lines side by side: the short ones close to the note, then each long one's own repeats
+        3 | 4 => {
+            let per = v.app.song.bpm as f32 / 60.0;
+            for (ms, side, l) in [(30.0, 1i8, 1.0), (40.0, -1, 1.0), (96.0, 1, 0.4), (110.0, -1, 0.4)] { taps[n] = (ms / 1000.0 * per, first * l, side); n += 1; }
+            for (share, back, side) in [(0.65, 1.0, 1i8), (0.87, 0.89, -1), (0.77, 0.78, 1), (1.0, 0.67, -1)] { let (mut t, mut l) = (0.0, first * 0.5); while n < taps.len() && l > 0.03 {
+                t += beats * share; if t > SPAN { break; } taps[n] = (t, l, side); n += 1; l *= (fb * back).min(0.95); } }
+        }
         _ => { let (mut t, mut l) = (0.0, first); while n < taps.len() && l > 0.03 { t += dl; if t > SPAN { break; } taps[n] = (t, l, 0); n += 1; l *= fb; } }
     }
     let taps = &mut taps[..n];
@@ -761,8 +814,13 @@ fn echoes(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
     let [age, secs, _] = v.live.of(kind);
     let ball = (v.live.shown(kind) && secs > 0.0).then(|| age / (secs / beats)).filter(|t| *t <= SPAN);
     let ink = v.ink(on);
-    let lit = v.lit(&["d_time", "d_fb", "d_mix", "d_mode", "bbd_tone", "bbd_spread", "bbd_wow", "bbd_drive"]);
+    let lit = v.lit(&["d_time", "d_fb", "d_mix", "d_mode", "bbd_tone", "bbd_spread", "bbd_wow", "bbd_drive", "d_duck"]);
+    // STEP BACK: the part of each late echo that is left out while notes follow each other, darker
+    let duck = if kit { 0.0 } else { v.get("d_duck") / 100.0 };
+    let near = 0.15 * v.app.song.bpm as f32 / 60.0;
     for (i, (t, l, side)) in taps.iter().enumerate() {
+        // (a patch's come close together from several delays: how late it is says how often it went round, about)
+        let i = if patch.is_some() && i > 0 { 1 + (*t / v.app.song.bpm as f32 * 60.0 / 0.4) as usize } else { i };
         // wow: the BBD's echoes a little off their time, more each time
         let xx = x(*t) + if bbd && i > 0 { wow * (i as f32 * 1.7).sin() * 2.5 * i as f32 * 0.3 } else { 0.0 };
         let flash = ball.is_some_and(|b| b >= *t && b - t < 0.15);
@@ -773,8 +831,10 @@ fn echoes(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
         let h = half * l.min(1.0);
         let w = if flash { lw + 1.0 } else { lw };
         let sd = side_of(*side);
-        if sd >= 0 { c.rect(xx - w / 2.0, base - h, w, h, colour); }
-        if sd <= 0 { c.rect(xx - w / 2.0, base, w, h, colour); }
+        let gone = if duck > 0.0 && *t > near && !flash { h * duck } else { 0.0 };
+        let left = h - gone;
+        if sd >= 0 { c.rect(xx - w / 2.0, base - left, w, left, colour); if gone > 0.0 { c.rect(xx - w / 2.0, base - h, w, gone, dark(colour, 0.45)); } }
+        if sd <= 0 { c.rect(xx - w / 2.0, base, w, left, colour); if gone > 0.0 { c.rect(xx - w / 2.0, base + left, w, gone, dark(colour, 0.45)); } }
     }
     // the ball: from the top of one echo to the next, an arc as high as the next is loud
     if let Some(b) = ball {
@@ -928,6 +988,16 @@ fn response(c: &mut Canvas, v: &Viz, r: Rect, db: &dyn Fn(f32) -> f32, ink: Colo
 fn response_line(c: &mut Canvas, r: Rect, db: &dyn Fn(f32) -> f32, n: usize, colour: Color) {
     let y = |d: f32| r.y + r.h * (1.0 - ((d + 36.0) / 60.0).clamp(0.0, 1.0));
     curve(c, r, &|u| y(db(20.0 * 1000f32.powf(u))), n, 1.0, colour);
+}
+
+/// BODY at `hz`, as the engine has it: two sharp shelves, half of `depth` (dB) each, over `top`.
+fn knee_db(hz: f32, (depth, top): (f32, f32)) -> f32 {
+    if depth <= 0.0 { return 0.0; }
+    let (g, w) = (10f32.powf(-depth / 160.0), hz / top);   // the square root of a shelf's own `a`
+    let a = g * g;
+    let num = ((1.0 - a * w * w).powi(2) + (g * w / 2.0).powi(2)).sqrt();
+    let den = ((a - w * w).powi(2) + (g * w / 2.0).powi(2)).sqrt();
+    40.0 * (a * num / den).log10()
 }
 
 /// `c` darkened to `k` of its brightness (on paper it turns light: the canvas flips it).

@@ -238,7 +238,8 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
                     if let (Some(kind), true) = (s.viz, on) {
                         let lv = if (bch == MASTER_CH) == master { *live } else { LiveNow::default() };
                         let r = viz::Rect { x: p.x + 7.0, y: p.y + 20.0, w: p.w - 14.0, h: 13.0 };
-                        let bbd = g("bbd_tone") < 100.0 || g("bbd_spread") > 0.0 || g("bbd_wow") > 0.0 || g("bbd_drive") > 0.0;
+                        let patch = crate::delays::patch(g("d_mode").max(0.0) as usize).is_some();      // (SPREAD and DRIVE do nothing there)
+                        let bbd = g("bbd_tone") < 100.0 || g("bbd_wow") > 0.0 || (!patch && (g("bbd_spread") > 0.0 || g("bbd_drive") > 0.0));
                         let kind = if kind == crate::sound::LIVE_DELAY && bbd { crate::sound::LIVE_BBD } else { kind };
                         viz::draw(c, &viz::Viz { app, ch: bch, name: bname, params: bparams, gc: bc, live: &lv, big: false, edit: None, over: None }, kind, r);
                     }

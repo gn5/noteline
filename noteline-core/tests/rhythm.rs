@@ -750,3 +750,64 @@ fn another_page_takes_over_at_the_next_bar() {
     u.run(u.t + 1.0, None);
     balanced(&u.rhy);
 }
+
+/// FOLLOW (2026-12-27, the last of the settings on the left): while the chain plays the large bar is the one that sounds; off, it stays the cursor's.
+#[test]
+fn follow_turns_the_large_bar_with_the_chain() {
+    let mut u = User::new(2);
+    u.app.go_to(Area::Rhythm);
+    u.set_chain(&[1, 3, 5]);
+    u.hold(Key::F, &[Key::U]);
+    let tick = |u: &mut User, t: f64| { u.run(t, None); u.app.update(u.now); };
+    // off, as it comes: it stays
+    u.key(Key::Space);
+    let t0 = u.t;
+    tick(&mut u, t0 + 3.0);
+    assert_eq!((u.zone(), u.r().rhythm_bar()), (RhyZone::Bar, 0));
+    // on: the last setting, D
+    u.key(Key::Left); assert_eq!(u.zone(), RhyZone::Settings);
+    for _ in 0..9 { u.key(Key::Down); }
+    assert_eq!(u.r().inner.as_ref().unwrap().row, Some(RhyRow::Follow));
+    u.key(Key::D);
+    assert!(u.r().inner.as_ref().unwrap().follow);
+    tick(&mut u, t0 + 3.2);
+    assert_eq!(u.r().rhythm_bar(), 2, "the second step's bar");
+    u.shot("299_rhythm_follow");
+    // on the chains the cursor stays on its step, only the large bar turns; a key there still means the step
+    u.key(Key::Right); u.key(Key::I); assert_eq!(u.zone(), RhyZone::Chains);
+    let step = u.r().rhythm_cursor();
+    tick(&mut u, t0 + 5.0);
+    assert_eq!((u.r().rhythm_bar(), u.r().rhythm_cursor(), u.r().view_slot()), (4, step, 0));
+    u.shot("300_rhythm_follow_chains");
+    // on the small bars too
+    u.key(Key::I); assert_eq!(u.zone(), RhyZone::Bars);
+    let cur = u.r().view_slot();
+    tick(&mut u, t0 + 7.0);
+    assert_eq!((u.r().rhythm_bar(), u.r().view_slot()), (0, cur));
+    // on the bar the cursor goes along, and an edit is in the bar that shows
+    u.key(Key::I); assert_eq!(u.zone(), RhyZone::Bar);
+    tick(&mut u, t0 + 9.0);
+    assert_eq!((u.r().rhythm_bar(), u.r().seq_cur, u.zone()), (2, 2, RhyZone::Bar));
+    // a chain of another page picked: the page stays there while the old one plays its bar out
+    for _ in 0..PAGE_CHAINS { u.key(Key::P); }
+    let page = u.r().rhythm_page();
+    u.app.update(u.now);
+    assert_eq!((page, u.r().rhythm_page(), u.r().rhythm_bar() / PAGE_BARS), (1, 1, 1));
+    tick(&mut u, t0 + 11.0);
+    assert_eq!((u.r().rhythm_page(), u.r().rhythm_bar()), (1, u.r().rhythm_chain(PAGE_CHAINS).steps[u.r().player.place(u.now).and_then(|p| App::rhythm_step(p.0)).unwrap().1]));
+    // stopped: the bar it was on stays; the switch comes back with the session, and is off in one without it
+    let bar = u.r().rhythm_bar();
+    u.key(Key::Space); u.app.update(u.now);
+    assert_eq!(u.r().rhythm_bar(), bar);
+    let s = u.app.session_text();
+    let mut b = App::new(song(1));
+    assert!(b.restore_session(&s, 0.0, &|_| None) && b.rhythm.as_ref().unwrap().inner.as_ref().unwrap().follow);
+    assert!(b.restore_session(&s.replace("rhyfollow 1\n", ""), 0.0, &|_| None) && !b.rhythm.as_ref().unwrap().inner.as_ref().unwrap().follow);
+    // the controller: the same, A
+    let mut u = User::new(1);
+    u.app.go_to(Area::Rhythm);
+    u.pad(Button::Left);
+    for _ in 0..9 { u.pad(Button::Down); }
+    u.pad(Button::A); assert!(u.r().inner.as_ref().unwrap().follow);
+    u.pad(Button::A); assert!(!u.r().inner.as_ref().unwrap().follow);
+}

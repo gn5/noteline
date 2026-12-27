@@ -18,6 +18,7 @@ mod strip;      // the left strip: SEQ, views list, layout / settings / page map
 mod viz;        // the SOUNDS page's drawings: envelopes, filters, waves, LFOs, effects
 mod multi;      // the multi sound: its MULTI row, its drawings, the multisample browser
 mod capture;    // the SAMPLE page: an instrument captured as a multisample
+mod own;        // the EWI page's browser of the app's own sounds
 mod rigs;       // the EWI and SL88 pages: the rig each plays, what it does now
 mod rhythm;     // the RHY page: one-bar drum programs and their chain
 mod score;      // the score view: the song as a pianist's score over the lower half (SCORE)
@@ -47,13 +48,21 @@ const ROOM: f32 = 16.0 * ROW;
 pub struct Geo { bar: f64, ticks: u32, one: f64, room: f32 }
 impl Geo {
     pub fn of(song: &Song) -> Geo { let bar = time_of(song.bar_end()); Geo { bar, ticks: song.ticks.clamp(1, 9), one: bar, room: ROOM } }
+    /// The bar of slot `s` (its own meter).
+    pub fn slot(song: &Song, s: usize) -> Geo { let bar = time_of(song.slot_end(s)); Geo { bar, ticks: song.ticks.clamp(1, 9), one: bar, room: ROOM } }
     /// The pattern screen: as many bars as it shows (`bars_on_screen`).
     pub fn screen(app: &App) -> Geo {
-        let g = Geo::of(&app.song);
+        let g = Geo::slot(&app.song, app.view_slot());
         match half_page(app) {
             Some((a, b)) => Geo { bar: time_of(b - a), room: ROOM / 2.0, ..g },
-            None => Geo { bar: g.bar * bars_on_screen(app) as f64, ..g },
+            // the bars shown, each in its own meter (the seam view: the halves of two)
+            None => Geo { bar: time_of(screen_pieces(app).iter().map(|p| p.3 + p.2 - p.1).max().unwrap_or(app.song.bar_end())), ..g },
         }
+    }
+    /// What `pieces` span (a cell of the bars view or the overview: its own bars, each in its own meter).
+    pub(super) fn span(app: &App, pieces: &[Piece]) -> Geo {
+        let bar = time_of(pieces.iter().map(|p| p.3 + p.2 - p.1).max().unwrap_or(app.song.bar_end()));
+        Geo { bar, ..Geo::slot(&app.song, pieces.first().and_then(|p| p.0).unwrap_or(app.view_slot())) }
     }
     /// A voice carries its bar too (its end and tick are the song's; a shown voice of several bars: their span).
     /// A voice in a room of `room` px (16 rows; 8 over the score).
@@ -229,6 +238,22 @@ fn tick_dots(geo: Geo, shift: f64) -> Vec<(f64, (f32, Color))> {
     (0..n).map(|i| { let tt = i as f64 * g; let j = (((tt + shift) % geo.one) / g).round() as usize % per; (tt, j) })
         .filter(|(_, j)| j % t.max(1) == 0).map(|(tt, j)| (tt, dot_style(geo, j))).collect()
 }
+/// The beats' dots for what `pieces` show (on a screen of `geo`): each bar's own, in its own meter (2026-12-18), so a 5/4 bar
+/// under a 3/4 one starts its beats afresh where it starts.
+fn piece_dots(app: &App, geo: Geo, pieces: &[Piece]) -> Vec<(f64, (f32, Color))> {
+    let mut out = vec![];
+    for &(s, lo, hi, at) in pieces {
+        let one = Geo::slot(&app.song, s.unwrap_or(app.view_slot()));
+        let g = Geo { one: one.one, ..geo };
+        let (t, step) = (g.ticks() as usize, g.grid());
+        for i in (0..one.n_ticks()).step_by(t.max(1)) {
+            let k = key(i as f64 * step);
+            if k < lo || k >= hi { continue; }
+            out.push((time_of(k - lo + at), dot_style(g, i)));
+        }
+    }
+    out
+}
 /// `c` at strength `a` over the black background (a dimmer version of the same colour).
 fn dim(c: Color, a: f32) -> Color {
     let ch = |s: u32| ((((c >> s) & 255) as f32 * a + 0.5) as u32).min(255);
@@ -246,7 +271,7 @@ fn fmt_t(geo: Geo, t: impl AsTk) -> String { let i = t.f16() / geo.grid(); if (i
 /// With the seam view on: the slots shown in the top half (their second half) and the bottom half
 /// (their first half), chosen by where the cursor is — in the second half of its pattern, that one and
 /// the next; in the first half, the one before and this one. None: the normal one-bar view.
-pub fn seam(app: &App) -> Option<(Option<usize>, Option<usize>)> { let geo = Geo::of(&app.song);
+pub fn seam(app: &App) -> Option<(Option<usize>, Option<usize>)> { let geo = Geo::slot(&app.song, app.view_slot());
     if !app.seam || app.layout != Layout::Columns || app.score { return None; }
     let (s, n) = (app.view_slot(), app.song.seq.len());
     Some(if app.row_time() >= key(geo.half()) { (Some(s), (s + 1 < n).then_some(s + 1)) } else { (s.checked_sub(1), Some(s)) })
@@ -259,8 +284,9 @@ pub fn bars_on_screen(app: &App) -> usize { app.stacked() }
 pub type Piece = (Option<usize>, Tk, Tk, Tk);
 /// `n` consecutive slots from `first`, whole, one under the other.
 pub fn stack_pieces(app: &App, first: usize, n: usize) -> Vec<Piece> {
-    let (bar, len) = (app.song.bar_end(), app.song.seq.len());
-    (0..n).map(|k| { let s = first + k; ((s < len).then_some(s), 0, bar, k as Tk * bar) }).collect()
+    let len = app.song.seq.len();
+    let mut at = 0;
+    (0..n).map(|k| { let s = first + k; let bar = app.song.slot_end(s); at += bar; ((s < len).then_some(s), 0, bar, at - bar) }).collect()
 }
 /// With the score on (it covers the screen's lower half), the columns layout shows half its page at the usual size: the
 /// half holding the cursor, (from, to) in `Tk` from the page's top, cut on a tick (an odd count: the shorter half first).
@@ -276,10 +302,11 @@ pub fn first_shown(app: &App) -> usize { let n = bars_on_screen(app); app.view_s
 /// the cursor's pattern whole; several: consecutive patterns one under the other; the seam view: the second half of one
 /// pattern, then the first half of the next. A slot past the end of the sequence: None (that part is empty).
 fn screen_pieces(app: &App) -> Vec<Piece> {
-    let (geo, bar) = (Geo::of(&app.song), app.song.bar_end());
     if let Some((top, bottom)) = seam(app) {
-        let half = key(geo.half());
-        return vec![(top, half, bar, 0), (bottom, 0, half, bar - half)];
+        // each bar cut at its own middle (bars in their own meters: 2026-12-18)
+        let cut = |s: Option<usize>| { let s = s.unwrap_or(app.view_slot()); (app.song.slot_end(s), key(Geo::slot(&app.song, s).half())) };
+        let ((bt, ht), (_, hb)) = (cut(top), cut(bottom));
+        return vec![(top, ht, bt, 0), (bottom, 0, hb, bt - ht)];
     }
     let pieces = stack_pieces(app, first_shown(app), bars_on_screen(app));
     match half_page(app) {
@@ -334,7 +361,7 @@ pub fn pieces_voice(app: &App, vi: usize, pieces: &[Piece], n: usize) -> (Voice,
 fn shown_t(app: &App, slot: usize, t: f64) -> Option<f64> { time_in(app, &screen_pieces(app), slot, t) }
 /// Where time `t` of slot `slot` is among `pieces` (16ths from their top), if one of them shows it.
 fn time_in(app: &App, pieces: &[Piece], slot: usize, t: f64) -> Option<f64> {
-    let bar = app.song.bar_end();
+    let bar = app.song.slot_end(slot);
     // a piece shows [from, to); the one reaching the bar's end takes its end too (a playhead on the last moment)
     pieces.iter().find(|&&(s, lo, hi, _)| s == Some(slot) && t >= time_of(lo) - EPS && (t < time_of(hi) - EPS || hi == bar))
         .map(|&(_, lo, _, at)| t - time_of(lo) + time_of(at))
@@ -479,7 +506,8 @@ fn draw_page(c: &mut Canvas, app: &App, now: f64) { let geo = Geo::screen(app);
     if n > 1 {
         let p0 = half_page(app).map_or(0.0, |h| time_of(h.0));
         for k in 0..n {
-            let (s, t) = (first_shown(app) + k, k as f64 * geo.one - p0);
+            let s = first_shown(app) + k;
+            let t = time_of((first_shown(app)..s).map(|i| app.song.slot_end(i)).sum::<Tk>()) - p0;   // (the bars above, each its own length)
             if s >= app.song.seq.len() { break; }
             if t < -EPS || t >= geo.bar_len() - EPS { continue; }      // over the score: only the half shown
             pattern_label(c, app, s, geo.time_y(t), s == app.view_slot());

@@ -137,7 +137,7 @@ impl Engine {
         let first = pick("midi_in_to").filter(|t| to.contains(t)).unwrap_or(TO_COLUMN.into());
         for (name, real, _) in &there {
             let key = device_key(name);
-            // the EWI and the SL88 play their own pages (that one's other ports: nothing to play)
+            // the EWI and the SL88 play their own pages, a Yamaha P-45 the SL88's (that one's other ports: nothing to play)
             let own = if cfg!(feature = "sound") { noteline_core::rig::rig_for(name) } else { None };
             let or = match own { Some(k) => KINDS[k].page, None if noteline_core::rig::side_port(name) => OFF, None if *real || pick("midi_in").as_deref() == Some(name) => &first, None => OFF };
             rows.push(Row::new("INSTRUMENTS", key.clone(), name.clone(), to.clone(), at(&to, pick(&key), to.iter().position(|t| t == or).unwrap_or(0))));
@@ -367,16 +367,14 @@ pub fn remap(msg: &[u8], ch: u8, held: &mut [[u8; 128]; 17]) -> Option<[u8; 3]> 
     (out < 16).then_some([kind | out, a, b])
 }
 
-/// The app's version lines for SETUP: the version, when it was built, the commit and its web page (build.rs).
+/// The app's version lines for SETUP: the version, when it was built, the commit and its web page (a release: the release's page) (build.rs).
 pub fn about() -> Vec<String> {
-    let (commit, dirty, built, repo) = (env!("NOTELINE_COMMIT"), !env!("NOTELINE_DIRTY").is_empty(), env!("NOTELINE_BUILT"), env!("NOTELINE_REPO"));
+    let (commit, dirty, built, page) = (env!("NOTELINE_COMMIT"), !env!("NOTELINE_DIRTY").is_empty(), env!("NOTELINE_BUILT"), env!("NOTELINE_PAGE"));
     let count = env!("NOTELINE_COUNT");
     let version = if count.is_empty() { format!("version {}", env!("CARGO_PKG_VERSION")) } else { format!("version {} · build {count}", env!("CARGO_PKG_VERSION")) };
     let mut v = vec![version, format!("built {built}")];
-    if !commit.is_empty() {
-        v.push(format!("commit {commit}{}", if dirty { " + changes not committed" } else { "" }));
-        if !repo.is_empty() { v.push(format!("{}/commit/{commit}", repo.trim_start_matches("https://"))); }
-    }
+    if !commit.is_empty() { v.push(format!("commit {commit}{}", if dirty { " + changes not committed" } else { "" })); }
+    if !page.is_empty() { v.push(page.trim_start_matches("https://").to_string()); }
     v
 }
 

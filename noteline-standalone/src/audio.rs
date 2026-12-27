@@ -89,6 +89,8 @@ struct Ctx { app: Arc<Mutex<App>>, clock: Instant, synth: Synth, outbox: Arc<Mut
     blocks: BlockClock, tr: Transport<Dest>,
     /// the RHY page's chain beside the song: its drums
     beside: noteline_synth::Beside,
+    /// the app's own sound on the EWI's page
+    blown: noteline_synth::Blown,
     host: HostClock, lat: f64, stats: Arc<Stats>, midi_offset: Arc<AtomicI64>,
     /// MIDI out not yet handed to the MIDI thread (its queue was busy that moment: it goes with the next block), and
     /// this block's MIDI in, taken from the MIDI-in callback's queue (kept: nothing allocated or freed here).
@@ -128,6 +130,7 @@ impl Audio {
             }
             // the channels' Audio Units, built and swapped in by their own thread
             let rack = Arc::new(Mutex::new(Rack::default()));
+            rack.lock().unwrap_or_else(|e| e.into_inner()).room(sr);
             rack.lock().unwrap_or_else(|e| e.into_inner()).meters = Some(app.lock().unwrap_or_else(|e| e.into_inner()).shell.meters.clone());
             let au_run = Arc::new(AtomicBool::new(true));
             let au_thread = { let (app, rack, run) = (app.clone(), rack.clone(), au_run.clone()); std::thread::spawn(move || crate::au::watch(app, rack, sr, run)) };
@@ -142,7 +145,7 @@ impl Audio {
             let rigs = app.lock().unwrap_or_else(|e| e.into_inner()).shell.rigs.clone();
             let ctx = Box::into_raw(Box::new(Ctx { app, clock, rigs, rig_evs: Vec::with_capacity(2048), bus: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]), synth: Synth::new(sr as f32), outbox, sr, evs: Vec::with_capacity(256), spare: vec![0.0; MAX_BLOCK], cpu, live, ext_l: vec![0.0; MAX_BLOCK], ext_r: vec![0.0; MAX_BLOCK],
                 rack: rack.clone(), au_evs: Vec::with_capacity(1024), au_chs, au_owed: false,
-                routes: KeyRoutes::default(), blocks: BlockClock::default(), tr: Transport::new(), beside: noteline_synth::Beside::new(sr as f32, MAX_BLOCK),
+                routes: KeyRoutes::default(), blocks: BlockClock::default(), tr: Transport::new(), beside: noteline_synth::Beside::new(sr as f32, MAX_BLOCK), blown: noteline_synth::Blown::new(sr as f32, MAX_BLOCK),
                 host: timing.host, lat, stats: timing.stats.clone(), midi_offset: timing.midi_offset.clone(),
                 out_carry: Vec::with_capacity(4096), live_buf: Vec::with_capacity(1024) }));
             let max = MAX_BLOCK as u32;
@@ -228,6 +231,7 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
                 ctx.synth.set_hold(a.player.hold);                 // (CROSSFADE: "hold")
                 ctx.synth.follow(&a.song);
                 ctx.beside.follow(a.rhythm_song());
+                ctx.blown.follow(a.own_playing());
                 ctx.synth.share_meters(&a.shell.meters);           // the MIXER page's meters
                 let (routes, synth) = (&mut ctx.routes, &ctx.synth);
                 ctx.tr.block(&mut a, t0, t1, half, None, Some(lead), early, |e| match routes.route(&e.msg, || dest(synth, &e.msg)) {
@@ -284,7 +288,12 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
         Some(mut rack) => {
             let au_peaks = rack.render(&ctx.au_evs, el, er);
             ctx.au_owed = false;
-            for (k, e) in ctx.rigs.iter().enumerate() { ctx.rig_evs.clear(); e.take(&mut ctx.rig_evs); rack.render_rig(k, &ctx.rig_evs, e.gains(), el, er, &mut ctx.bus); }
+            for (k, e) in ctx.rigs.iter().enumerate() {
+                ctx.rig_evs.clear();
+                e.take_block(&mut ctx.rig_evs, n, ctx.sr);
+                let own = if k == noteline_core::rig::EWI { ctx.blown.play(&ctx.rig_evs, n) } else { None };
+                rack.render_rig(k, &ctx.rig_evs, e.gains(), el, er, &mut ctx.bus, own);
+            }
             let [sl, sr, pl, pr] = &mut ctx.bus;
             ctx.beside.add(&mut pl[..n], &mut pr[..n]);
             let rigs = noteline_synth::Rigs { send: [&sl[..n], &sr[..n]], past: [&pl[..n], &pr[..n]] };

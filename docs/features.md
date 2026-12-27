@@ -34,6 +34,13 @@ puts that many bars of the song one under the other, each with its pattern numbe
 reads two bars a page. The mono and harmonic views stack them too: each of their six places holds that many bars, so
 at 2 they show twelve bars at once. It is kept with the song.
 
+Each bar can have its own meter, as a transcription changes from 3/4 to 5/4 and back: on the PLAY line's meter field
+(4/4 at its right end) D+←→ sets the bar the cursor is in (1 to 7 beats; its pattern, wherever it plays), D+↑↓ every
+bar at once. The bars play one after the other each its own length, the score writes a time signature where the meter
+changes, and the MIDI export has each one.
+
+![A tune in 3/4, 5/4, 4/4 and 3/4: the score over the columns, a time signature at each change](screenshots/meter_per_bar.png)
+
 | | |
 |---|---|
 | ![Two bars of a 3/8 piece on one page, the second one playing](screenshots/bars_shown.png) | ![The harmonic view of the same piece, two bars in each of its places](screenshots/bars_shown_harm.png) |
@@ -78,7 +85,7 @@ changes you haven't saved yet. Move to one, press A, and you are back there.
 
 - **Start one:** press A on an empty session and the open song goes in, with your place in it.
 - **Several songs in one:** → goes to a session's songs; A on "+" adds the open one. A song is in one session at a time, so adding it
-  somewhere else moves it. The session opens on the song you left it in.
+  somewhere else moves it: the page says where it is now and waits for a second A. The session opens on the song you left it in.
 - **Nothing to save before you go:** your place is kept when you go to another session, load a song or quit. The song's own file changes
   only when you save it.
 - **Names:** hold A and use the D-pad, on a session or a page (one for practising, one for writing).
@@ -106,7 +113,7 @@ the first. LT (G on the keyboard) gives the cue too. With hold on, the notes two
 pages, each with 24 one-bar programs of hits and eight chains of them, every chain with a loop of its own. One bar is shown large and
 edited like any pattern; beside it are the pages and the chains, and under them every bar small, so any of them is a few D-pad steps
 away (left stick ↑↓ goes between the bar, the chains and the small bars). Left stick ←→ picks another chain and runs on from page to page, also
-while it plays: it takes over at the next bar. Switch the page on
+while it plays: it takes over at the next bar. With FOLLOW on (in the settings) the large bar is always the one that plays. Switch the page on
 (A on ON, or F + U on the keyboard from any page) and playing the song starts the chain too: the song plays its pattern, its loop or
 all of it, while your hits go round beside it.
 
@@ -138,7 +145,7 @@ When you play live, set BUFFER there to 128 frames: a note is heard about 5 ms a
 
 **The EWI and SL88 pages** (the app only, optional: they matter only if you own one of these) are for playing along: an Akai EWI USB and a Studiologic SL88 each have a page at
 the top of the page map. Plug one in and it plays its own instrument and effects, Audio Units of your choice with their
-own settings, whatever song is open and whatever column the cursor is on. Try other instruments freely: one you step back
+own settings, whatever song is open and whatever column the cursor is on. A Yamaha P-45 plays the SL88 page too. Try other instruments freely: one you step back
 to is as you left it. The page shows the chain, the notes you hold and what your breath, plates and pedals send. Both have their strip on the MIXER, with MAIN REV to go through the main reverb or
 past it, and ON: switched off, its plugins aren't even loaded.
 
@@ -147,6 +154,25 @@ past it, and ON: switched off, its plugins aren't even loaded.
 | ![The EWI page: the chain from the EWI through Surge XT and Supermassive to the mixer, the note played, breath, aftertouch and bend](screenshots/ewi.png) | ![The MIXER with the song's strips, then the EWI's and the SL88's, each with MAIN REV and ON](screenshots/mixer_live.png) |
 | **The EWI page**: its own plugins, and what it sends | **On the MIXER**: past the main reverb or through it, on or off |
 
+![The EWI page's own sounds: 118 of them side by side by family, a phrase going round, the settings worth a turn under them](screenshots/ewi_sounds.png)
+
+The EWI also has **118 sounds of the app's own**, no plugin needed: warm saws, singing leads as pure as a horn up high, sung legato leads into
+eight echoes side by side, the horns and reeds of a guitar synth, round fusion leads, bowed cellos and violas, reeds, brass and voices. Breath is the volume and
+opens the sound, the plate under the thumb is the vibrato. Arrows go from one to the next while a phrase goes round, the
+last one you played or a built-in one, so you hear each at once; star the ones you like and flip between them.
+**WAVE** swaps what is inside any of them: a saw for a violin, a horn, a bow on a string, with the same breath, filter and echoes around it.
+The echoes **step back while you play and come back when you hold a note or stop**, so a fast line stays clear and a long note
+still blooms; FX STEP BACK does the same for a Valhalla reverb on the page, whatever instrument plays into it.
+**Keep what you change:** KEEP ON ALL SOUNDS takes your changes along to every sound you try, KEEP IN THIS SOUND has a sound come back as you left it.
+
+**STEPS WAIT, LEAPS WAIT and WHILE MOVING** take out the notes half way between two fingerings: a slurred note waits a few milliseconds for the fingers to settle, steps less than leaps or not at all, longer only while the fingers are still moving, and a note after silence never.
+ECHO PATCH puts one of the **27 delay patches Allan Holdsworth made for Yamaha's UD Stomp** on any of them, with the times, feedback, levels
+and sides Yamaha published: up to eight delays side by side, still for leads, slowly swept for chords. They are in DELAY MODE on the SOUNDS page too, for any instrument.
+
+SECOND PATCH puts another echo patch on top, in a row (it repeats the first one's echoes too) or side by side.
+
+![The EWI page with SECOND PATCH open: the chorus patches in a list with the times of their delays, one of them on top of a lead patch](screenshots/ewi_echoes.png)
+
 ![The SL88 page: Pianoteq, the chord held named and shown on the piano, the sustain pedal down](screenshots/sl88.png)
 
 **Play mode** (X and Y together, or H on the keyboard) is for playing a written piece rather than writing it, to learn
@@ -154,10 +180,12 @@ it at your own pace: A plays the cursor's column and B every column on that tick
 the next note (A: that column's next, B: the next in any column), on into the next bars. The notes ring on after you
 let go, each until the music reaches its written end or its voice plays again: when only one voice moves, the others
 still sound under it, and A plays legato. Menu (Space) stops them. Muted columns stay quiet, so mute the left hand to play the right. X plays again what you just played, Y goes
-back up to the last note you played (tapped again, the one before, and so on), to play it again; the D-pad and the rest
-move as usual. The PLAY line shows PLAY in green while it is on (EDIT otherwise), and remembers it.
+back up to the last note you played (tapped again, the one before, and so on), to play it again; held, Y keeps going back,
+note after note. The D-pad and the rest move as usual. The PLAY line shows PLAY in green while it is on (EDIT otherwise),
+and right beside it how long a note rings on once you let go of the button: as long as it likes, or 0.25, 0.5, 1, 2, 4
+or 8 seconds, then it stops by itself. Held, it never stops on its own.
 
-![Play mode: B holds the notes on the tick, the cursor already on the next one, PLAY lit in green](screenshots/play_mode.png)
+![Play mode: B holds the notes on the tick, the cursor already on the next one, PLAY lit in green, each note stopping by itself a second after the button is let go](screenshots/play_mode.png)
 
 ## Or the keyboard
 

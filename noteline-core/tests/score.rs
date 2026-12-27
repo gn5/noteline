@@ -181,7 +181,7 @@ fn the_score_as_heard_or_as_written() {
 #[test]
 fn the_playhead_glides_on_to_the_barline() {
     use noteline_core::score::layout::BarPlace;
-    let bp = BarPlace { bar: 0, x0: 0.0, x1: 20.0, cols: vec![(0, 2.0), (8 * TK, 10.0)] };
+    let bp = BarPlace { bar: 0, x0: 0.0, x1: 20.0, cols: vec![(0, 2.0), (8 * TK, 10.0)], time: None };
     assert_eq!(bp.play_x(4 * TK, 16 * TK, None), 6.0, "between two times: in proportion");
     assert_eq!(bp.play_x(12 * TK, 16 * TK, None), 15.0, "past the last note: on towards the barline, not stuck on the note");
     assert_eq!(bp.play_x(16 * TK, 16 * TK, None), 20.0, "the system's last bar: at its end, the barline");
@@ -519,4 +519,40 @@ fn a_clef_change_leaves_a_repeats_dots_alone() {
     let mut u = User { app: App::new(Song::from_text(&s).unwrap()), now: 1.0 };
     u.app.score = true;
     u.frame("265_score_clef_repeat");
+}
+
+// ---- 2026-12-17: cello suites 3-6 against Mutopia's print (13,680 heads), what differed
+
+#[test]
+fn a_piece_that_opens_and_closes_in_c_is_in_c_though_it_stays_long_in_g() {
+    // the third suite's gigue: two bars of C, three wandering in G (F sharps all along), a cadence home
+    let c = || run(&[48, 52, 55, 60, 64, 67, 72, 67, 64, 60, 55, 52, 48, 52, 55, 60]);
+    let g = || run(&[55, 59, 62, 66, 67, 66, 64, 62, 59, 62, 66, 67, 71, 67, 62, 59]);
+    let mut bars = vec![c(), c()];
+    for _ in 0..3 { bars.push(g()); }
+    bars.push(run(&[55, 59, 62, 65, 67, 65, 62, 59, 55, 59, 62, 65, 67, 65, 62, 55]));
+    bars.push(vec![(0.0, 48, 4.0), (4.0, 52, 4.0), (8.0, 55, 4.0), (12.0, 60, 4.0)]);
+    let s = solo("", &bars);
+    assert_eq!((s.key.fifths, s.key.minor), (0, false), "C major, not G");
+}
+
+#[test]
+fn a_double_stop_held_over_an_eighth_is_one_chord_tied_on() {
+    // the fourth suite's prelude, bar 59: a quarter double stop whose top note is tied on, an 8th under it
+    let top = { let mut v: Notes = vec![(0.0, 84, 5.0)]; v.extend((5..16).map(|i: i32| (i as f64, 88 - i, 1.0))); v };
+    let s = cols("", &[vec![top, vec![(0.0, 75, 4.0)], vec![(0.0, 65, 2.0)]]], 3);
+    let sb = &s.bars[0].staves;
+    let chord = |want: &[i32]| sb.iter().flat_map(|st| st.layers.iter().flat_map(|l| l.evs.iter())).find(|e| { let mut m: Vec<i32> = e.heads.iter().map(|h| h.midi).collect(); m.sort(); m == want }).cloned();
+    let up = chord(&[75, 84]).unwrap_or_else(|| panic!("the quarter double stop: {sb:?}"));
+    assert_eq!((up.value, up.dots), (2, 0), "a quarter");
+    assert_eq!(up.heads.iter().map(|h| (h.midi, h.tie)).collect::<Vec<_>>(), vec![(75, false), (84, true)], "only the top note tied on");
+    let low = chord(&[65]).unwrap_or_else(|| panic!("the 8th under it: {sb:?}"));
+    assert_eq!((low.value, low.dots), (3, 0), "an 8th, not a quarter");
+}
+
+#[test]
+fn an_eighth_quarter_eighth_in_three_four_is_not_tied() {
+    // the third suite's sarabande: a quarter from the middle of a beat to the middle of the next
+    let s = solo("meter 3 4\n", &[vec![(0.0, 72, 2.0), (2.0, 74, 4.0), (6.0, 76, 2.0), (8.0, 77, 4.0)]]);
+    assert_eq!(evs(&s, 0, 0), vec![(3, 0, false), (2, 0, false), (3, 0, false), (2, 0, false)]);
 }

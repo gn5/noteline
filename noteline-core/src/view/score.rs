@@ -78,8 +78,9 @@ pub(super) fn draw_score(c: &mut Canvas, app: &App, now: f64, playing: Option<(u
         }
         if sys.time {
             let x = sx + (4.6 + fifths.unsigned_abs() as f32) * SP;
-            time_digits(c, score.meter.num, x, t + SP);
-            time_digits(c, score.meter.den, x, t + 3.0 * SP);
+            let m = score.bars[sys.bars[0].bar].meter;            // (the system's first bar's: bars have their own)
+            time_digits(c, m.num, x, t + SP);
+            time_digits(c, m.den, x, t + 3.0 * SP);
         }
     }
     // bars
@@ -90,6 +91,11 @@ pub(super) fn draw_score(c: &mut Canvas, app: &App, now: f64, playing: Option<(u
             c.rect(x1 - (THICK_BAR + 0.5) * SP, top, THIN_BAR * SP, bottom - top, INK);
             c.rect(x1 - THICK_BAR * SP, top, THICK_BAR * SP, bottom - top, INK);
         } else { c.rect(x1 - THIN_BAR * SP, top, THIN_BAR * SP, bottom - top, INK); }
+        // a new meter: its time signature after the barline (2026-12-18, a meter per bar)
+        if let Some(tx) = bp.time {
+            let m = score.bars[bp.bar].meter;
+            for &t in &k.tops { time_digits(c, m.num, k.x(tx), t + SP); time_digits(c, m.den, k.x(tx), t + 3.0 * SP); }
+        }
         let next = sys.bars.get(i + 1);
         // the next bar's clef where it changes, smaller, before the barline (at a system's end too)
         if let Some(nb) = score.bars.get(bp.bar + 1) {
@@ -114,7 +120,7 @@ pub(super) fn draw_score(c: &mut Canvas, app: &App, now: f64, playing: Option<(u
     if let Some((s, t)) = playing {
         if let Some(i) = sys.bars.iter().position(|b| b.bar == s) {
             let (bp, next) = (&sys.bars[i], sys.bars.get(i + 1).map(|n| n.x_at(0)));
-            let x = k.x(bp.play_x(m.w((t * TK as f64) as Tk), m.bar, next));
+            let x = k.x(bp.play_x(m.w((t * TK as f64) as Tk), score.bars[s].meter.bar, next));
             c.rect_a(x - 1.0, top - 2.0 * SP, 2.0, h + 4.0 * SP, col::TEXT, 0.5);
         }
     }
@@ -131,7 +137,7 @@ fn extras(c: &mut Canvas, k: &Ctx, app: &App, sys: &layout::System, m: crate::sc
     // the line of words over the top staff (the bar number's, past it), higher where beams or an 8va line are in its way
     let row = |xa: f32, xb: f32| k.clear(0, true, (xa, xb), top - 2.7 * SP, 0.9 * SP);
     let place = |s: usize| sys.bars.iter().position(|b| b.bar == s);
-    let x_of = |i: usize, t: Tk| k.x(sys.bars[i].play_x(m.w(t), m.bar, None));
+    let x_of = |i: usize, t: Tk| k.x(sys.bars[i].play_x(m.w(t), k.score.bars[sys.bars[i].bar].meter.bar, None));
     // what each bar's line of words already holds from its left (so a key change or tempo goes after it)
     let mut taken: Vec<f32> = sys.bars.iter().map(|b| k.x(b.x0) + 0.4 * SP).collect();
     for (i, bp) in sys.bars.iter().enumerate() {

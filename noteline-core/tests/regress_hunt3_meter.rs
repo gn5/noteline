@@ -225,7 +225,7 @@ fn meter_and_ticks_undo_redo_and_the_session_keep_everything() {
     let mut u = User::new(Song::showcase());
     let s0 = u.app.song.clone();
     u.field(Field::Meter);
-    u.key(&[Key::D], &[Key::J, Key::J]);                 // 4 → 2 beats
+    u.key(&[Key::D], &[Key::K, Key::K]);                 // 4 → 2 beats
     let s1 = u.app.song.clone();
     assert_eq!(s1.beats_per_bar, 2);
     u.field(Field::Ticks);
@@ -233,7 +233,7 @@ fn meter_and_ticks_undo_redo_and_the_session_keep_everything() {
     let s2 = u.app.song.clone();
     assert_eq!(s2.ticks, 5);
     u.field(Field::Meter);
-    u.key(&[Key::D], &[Key::Semicolon; 3]);              // 2 → 5 beats
+    u.key(&[Key::D], &[Key::L; 3]);              // 2 → 5 beats
     let s3 = u.app.song.clone();
     assert_eq!(s3.beats_per_bar, 5);
     for s in [&s1, &s2, &s3] { check_song(s, "steps"); }

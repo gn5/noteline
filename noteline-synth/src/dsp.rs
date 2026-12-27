@@ -1,5 +1,6 @@
 //! Oscillators, filters, envelopes and the per-channel amp and delay.
 
+use noteline_core::delays;
 pub const TAU: f32 = std::f32::consts::TAU;
 
 pub fn midi_hz(n: f32) -> f32 { 440.0 * 2f32.powf((n - 69.0) / 12.0) }
@@ -111,6 +112,24 @@ impl Svf {
     }
 }
 
+/// The filter's LADDER type: four one-pole low passes in a row with the last fed back to the first, as Moog's (24 dB an octave,
+/// already 12 dB down at the cutoff: rounder than two state-variable filters). Solved without a delay in the loop, so the
+/// resonance stays on the cutoff; only what is fed back saturates, so with no resonance the sound goes through clean. `a`, `b`
+/// hold its four states; `res` 0..0.95 (its top just short of ringing by itself). The level lost to the resonance is half given back.
+pub fn ladder(a: &mut Svf, b: &mut Svf, x: f32, g: f32, res: f32) -> f32 {
+    let k = 4.1 * res;
+    let (i, h) = (1.0 / (1.0 + g), g / (1.0 + g));
+    let s = [&mut a.ic1, &mut a.ic2, &mut b.ic1, &mut b.ic2];
+    // what the last stage gives with nothing coming in; then the loop solved for this sample
+    let y0 = i * (h * (h * (h * *s[0] + *s[1]) + *s[2]) + *s[3]);
+    let h4 = h * h * h * h;
+    let x = x * (1.0 + 0.5 * k);
+    let u = if k > 0.0 { x - sat(k * (h4 * x + y0) / (1.0 + k * h4)) } else { x };
+    let mut y = u;
+    for z in s { let v = (y - *z) * h; y = v + *z; *z = y + v; }
+    y
+}
+
 /// RBJ biquad (transposed direct form II).
 #[derive(Clone, Copy, Default)]
 pub struct Biquad { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32, z1: f32, z2: f32 }
@@ -144,6 +163,12 @@ impl Biquad {
     }
     pub fn high_shelf(f: f32, db: f32, sr: f32) -> Biquad {
         let (c, s) = Self::w(f, sr); let a = 10f32.powf(db / 40.0); let k = 2.0 * a.sqrt() * s / 2.0 * std::f32::consts::SQRT_2;
+        Self::norm(a * ((a + 1.0) + (a - 1.0) * c + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - k),
+                   (a + 1.0) - (a - 1.0) * c + k, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - k)
+    }
+    /// A high shelf that turns sharply (Q 2): a little more just under `f`, a little less just over it, as a speaker's edge.
+    pub fn knee(f: f32, db: f32, sr: f32) -> Biquad {
+        let (c, s) = Self::w(f, sr); let a = 10f32.powf(db / 40.0); let k = 2.0 * a.sqrt() * s / 4.0;
         Self::norm(a * ((a + 1.0) + (a - 1.0) * c + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - k),
                    (a + 1.0) - (a - 1.0) * c + k, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - k)
     }
@@ -192,7 +217,7 @@ impl Adsr {
 /// A channel's amp, stereo: high-pass (tightens the low end before the gain), drive into an asymmetric
 /// soft clipper run at twice the sample rate, a DC blocker, mid scoop, presence and a two-stage
 /// low-pass (the speaker cabinet).
-pub struct Amp { hp: [Biquad; 2], scoop: [Biquad; 2], pres: [Biquad; 2], lp1: [Biquad; 2], lp2: [Biquad; 2], dc: [(f32, f32); 2], prev: [f32; 2], drive: f32 }
+pub struct Amp { hp: [Biquad; 2], scoop: [Biquad; 2], pres: [Biquad; 2], lp1: [Biquad; 2], lp2: [Biquad; 2], /** BODY: its knee, two sharp shelves a side (off: not run) */ body: [[Biquad; 2]; 2], pub(crate) body_set: super::Bell, /** where the knee is now (Hz; 0: nowhere yet), samples until it is looked at again */ knee: f32, knee_n: u8, dc: [(f32, f32); 2], prev: [f32; 2], drive: f32 }
 
 impl Amp {
     pub(crate) fn new(sr: f32, t: &super::Tone) -> Amp {
@@ -202,6 +227,7 @@ impl Amp {
             pres: [Biquad::peak(t.presence.hz, 1.0, t.presence.db, sr); 2],
             lp1: [Biquad::lowpass(t.cab_lp, 0.7, sr); 2],
             lp2: [Biquad::lowpass(t.cab_lp * 1.4, 0.6, sr); 2],
+            body: [[Biquad::knee(t.x.body.hz, -0.5 * t.x.body.db, sr); 2]; 2], body_set: t.x.body, knee: 0.0, knee_n: 0,
             dc: [(0.0, 0.0); 2], prev: [0.0; 2], drive: t.drive,
         }
     }
@@ -209,7 +235,20 @@ impl Amp {
     pub(crate) fn retune(&mut self, sr: f32, t: &super::Tone) {
         let n = Amp::new(sr, t);
         for i in 0..2 { self.hp[i].take(&n.hp[i]); self.scoop[i].take(&n.scoop[i]); self.pres[i].take(&n.pres[i]); self.lp1[i].take(&n.lp1[i]); self.lp2[i].take(&n.lp2[i]); }
+        if self.body_set.db != n.body_set.db { self.knee_n = 0; if self.body_set.db <= 0.0 { self.body = n.body; self.knee = 0.0; } }
+        self.body_set = n.body_set;
         self.drive = n.drive;
+    }
+    /// BODY with `hz` the note played: the knee stays where BODY TOP puts it, but never under 1.3 times the note, so the highest
+    /// notes keep their fundamental (they would go 15 dB down past it). It gets there in about 10 ms, looked at every 16 samples.
+    pub(crate) fn body_for(&mut self, hz: f32, sr: f32) {
+        if self.knee_n > 0 { self.knee_n -= 1; return; }
+        self.knee_n = 15;
+        let to = self.body_set.hz.max(1.3 * hz).min(12000.0);
+        let k = if self.knee <= 0.0 { to } else { self.knee * (to / self.knee).powf(1.0 - (-16.0 / (0.01 * sr)).exp()) };
+        let k = if (k / to - 1.0).abs() < 1e-3 { to } else { k };
+        let b = Biquad::knee(k, -0.5 * self.body_set.db, sr);
+        if k != self.knee || b.b0 != self.body[0][0].b0 { self.knee = k; for s in &mut self.body { for f in s { f.take(&b); } } }
     }
     pub fn tick(&mut self, x: f32, y: f32) -> (f32, f32) {
         let mut out = [x, y];
@@ -222,20 +261,25 @@ impl Amp {
             let (px, py) = self.dc[i];
             let d = v - px + 0.995 * py;                            // DC blocker
             self.dc[i] = (v, d);
+            let d = if self.body_set.db > 0.0 { let [a, b] = &mut self.body[i]; b.run(a.run(d)) } else { d };
             *o = self.lp2[i].run(self.lp1[i].run(self.pres[i].run(self.scoop[i].run(d))));
         }
         (out[0], out[1])
     }
 }
 
+/// Delays under this (ms) make one note wide rather than repeat it: STEP BACK leaves them.
+const NEAR: f32 = 150.0;
+
 /// A stereo delay, up to 2 s: ping-pong (`mode` 0: in on the left, each repeat bouncing across), stereo (1: each
 /// side repeats on its own side) or mono (2: both sides summed, the repeats in the middle).
-pub struct Delay { l: Vec<f32>, r: Vec<f32>, w: usize, z: (f32, f32), ph: (f32, f32), hp: [f32; 4], cur: f32 }
+pub struct Delay { l: Vec<f32>, r: Vec<f32>, w: usize, z: (f32, f32), ph: (f32, f32), hp: [f32; 4], cur: f32, /** a patch's place (`tick_bands`), its MIX, and what they make of the note and of the delays (`Patch::balance`) */ bal: (u8, f32, f32, f32), /** each of its eight delays' loop filter */ bz: [f32; 8], /** and how loud it is left and right */ side: [(f32, f32); 8], /** the eight lines' input (their short ones read it), its place, each line's sweep, each long line's loop filter, the mode it was last in */ near: Vec<f32>, nw: usize, sweep: [f32; 8], lz: [f32; 4], was: u8 }
 impl Delay {
-    pub fn new(sr: f32) -> Delay { let n = (sr * 2.0) as usize + 1; Delay { l: vec![0.0; n], r: vec![0.0; n], w: 0, z: (0.0, 0.0), ph: (0.0, 0.0), hp: [0.0; 4], cur: 0.0 } }
+    pub fn new(sr: f32) -> Delay { let n = (sr * 2.0) as usize + 1; Delay { l: vec![0.0; n], r: vec![0.0; n], w: 0, z: (0.0, 0.0), ph: (0.0, 0.0), hp: [0.0; 4], cur: 0.0, near: vec![0.0; (sr * 0.13) as usize + 2], nw: 0, sweep: [0.0; 8], lz: [0.0; 4], was: 0, bal: (0, 0.0, 1.0, 0.0), bz: [0.0; 8], side: [(0.0, 0.0); 8] } }
     /// Empty again (its buffers kept).
-    pub fn clear(&mut self) { self.l.fill(0.0); self.r.fill(0.0); self.w = 0; self.z = (0.0, 0.0); self.hp = [0.0; 4]; self.cur = 0.0; }
+    pub fn clear(&mut self) { self.near.fill(0.0); self.bz = [0.0; 8]; self.lz = [0.0; 4]; self.l.fill(0.0); self.r.fill(0.0); self.w = 0; self.z = (0.0, 0.0); self.hp = [0.0; 4]; self.cur = 0.0; self.nw = 0; }
     pub fn tick(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, mode: u8) -> (f32, f32) {
+        if self.was != 0 { self.clear(); self.was = 0; }
         let fb = fb.min(0.95);   // FEEDBACK goes to 105 % for the BBD's DRIVE; the clean delay stops short of running away
         let n = self.l.len();
         let d = ((secs * sr) as usize).clamp(1, n - 1);
@@ -257,6 +301,7 @@ impl Delay {
     /// drive) builds up and sings instead of running away.
     #[allow(clippy::too_many_arguments)]
     pub fn tick_bbd(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, mode: u8, bbd: crate::Bbd) -> (f32, f32) {
+        if self.was != 0 { self.clear(); self.was = 0; }
         let crate::Bbd { tone, spread, wow, drive } = bbd;
         let n = self.l.len();
         let fb = fb.min(0.95 + 0.1 * drive);
@@ -286,7 +331,104 @@ impl Delay {
         self.w = (w + 1) % n;
         match mode { 1 => (ol * 0.7, or * 0.7), _ => (ol, or) }
     }
+    /// Eight delay lines side by side, none feeding another, as Allan Holdsworth set his: four short ones (no repeats)
+    /// that make one note wide, four long ones that each repeat on their own, left and right in turn. `chorus` false: his
+    /// lead patches (the lines still; two at the note's own level, two softer and later); true: his chorus patches (four
+    /// short ones, all swept slowly). TIME is the longest line (his: 461 ms), the other three keep their share of it;
+    /// FEEDBACK is the first long line's, the others a little less; `tone` darkens the repeats, `wow` sweeps deeper.
+    /// Each long line has half of one of the two buffers: a second at most. `far`: how loud the long ones are (STEP BACK).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_eight(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, chorus: bool, tone: f32, wow: f32, far: f32) -> (f32, f32) {
+        let mode = 3 + chorus as u8;
+        if self.was != mode { self.clear(); self.was = mode; }
+        let e = &EIGHT[chorus as usize];
+        let m = (x + y) * 0.5;
+        let nn = self.near.len();
+        self.near[self.nw] = m;
+        self.cur = if self.cur <= 0.0 { secs } else { self.cur + (secs - self.cur) * (1.0 - (-1.0 / (0.15 * sr)).exp()) };
+        let mut out = [0.0f32; 2];
+        let deep = e.deep + wow * 0.0015;
+        for i in 0..8 { self.sweep[i] = (self.sweep[i] + e.rate[i] / sr).fract(); }
+        let swept = |ph: f32| if deep > 0.0 { deep * (0.5 - 0.5 * (TAU * ph).cos()) } else { 0.0 };
+        for i in 0..4 {
+            let (ms, side, level) = e.short[i];
+            let d = ((ms / 1000.0 + swept(self.sweep[i])) * sr).min((nn - 2) as f32);
+            let v = read_back(&self.near, self.nw, d) * level;
+            out[0] += v * (0.5 + 0.5 * side).min(1.0);
+            out[1] += v * (0.5 - 0.5 * side).min(1.0);
+        }
+        let half = self.l.len() / 2;
+        let a = if tone >= 1.0 { 1.0 } else { 1.0 - (-TAU * 800.0 * 16f32.powf(tone) / sr).exp() };
+        for i in 0..4 {
+            let (share, back, level) = e.long[i];
+            let d = ((self.cur * share + swept(self.sweep[4 + i])) * sr).clamp(1.0, (half - 2) as f32);
+            let side = i & 1;
+            let buf = if side == 0 { &mut self.l } else { &mut self.r };
+            let buf = if i < 2 { &mut buf[..half] } else { &mut buf[half..2 * half] };
+            let v = read_back(buf, self.w % half, d);
+            self.lz[i] += a * (m + v * (fb * back).min(0.95) - self.lz[i]);
+            buf[self.w % half] = self.lz[i];
+            out[side] += v * level * far;
+        }
+        self.nw = (self.nw + 1) % nn;
+        self.w = (self.w + 1) % half;
+        (out[0], out[1])
+    }
+    /// How much of the note is in what `tick_bands` puts out (0..1).
+    pub fn note(&self) -> f32 { self.bal.2 }
+    /// One of the published patches (`noteline_core::delays`, DELAY MODE `mode`), the note included: up to eight delays side
+    /// by side, each with its own time, feedback, tap, sweep, side and level. The time gets longer by its sine; the sound is
+    /// taken out at TAP of it, the feedback at all of it. `mix` 1: the note and the delays as loud against each other as
+    /// there, all in all as loud as the note was. `tone` darkens the repeats (1: not at all, as there), `wow` sweeps deeper.
+    /// Each delay has a quarter of one of the two buffers: half a second. `far`: how loud the late ones are (STEP BACK). `sides`:
+    /// what goes in is wide already (another patch's echoes): each delay takes it as it is at its own PAN, else the middle of it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_bands(&mut self, x: f32, y: f32, mode: u8, p: &delays::Patch, mix: f32, sr: f32, tone: f32, wow: f32, far: f32, sides: bool) -> (f32, f32) {
+        if self.was != mode { self.clear(); self.was = mode; for (s, b) in self.side.iter_mut().zip(p.bands) { *s = b.sides(); } }
+        if (self.bal.0, self.bal.1) != (mode, mix) { let (d, w) = p.balance(mix); self.bal = (mode, mix, d, w); }
+        let m = (x + y) * 0.5;
+        let part = self.l.len() / 4;
+        let w = self.w % part;
+        let a = if tone >= 1.0 { 1.0 } else { 1.0 - (-TAU * 800.0 * 16f32.powf(tone) / sr).exp() };
+        let mut out = [0.0f32; 2];
+        for (i, b) in p.bands.iter().enumerate() {
+            let deep = b.depth * delays::SWEEP + wow * 0.0015;
+            let mut secs = b.ms / 1000.0;
+            if deep > 0.0 {
+                // (a still delay sways by WOW at the pace of a middling one)
+                let speed = if b.speed > 0.0 { b.speed } else { 4.0 };
+                self.sweep[i] = (self.sweep[i] + speed * delays::HZ / sr).fract();
+                secs += deep * (0.5 - 0.5 * (TAU * (self.sweep[i] + i as f32 * 0.37)).cos());
+            }
+            let d = (secs * sr).clamp(1.0, (part - 2) as f32);
+            let buf = if i & 1 == 0 { &mut self.l } else { &mut self.r };
+            let buf = &mut buf[(i / 2) * part..(i / 2 + 1) * part];
+            let back = if b.back > 0.0 { read_back(buf, w, d) * (b.back / 10.0).min(0.95) } else { 0.0 };
+            let v = read_back(buf, w, (d * b.tap / 100.0).max(1.0));
+            let m = if sides { m + (x - y) * 0.05 * b.pan } else { m };
+            self.bz[i] += a * (m + back - self.bz[i]);
+            buf[w] = self.bz[i];
+            let v = if b.ms * b.tap < NEAR * 100.0 { v } else { v * far };
+            out[0] += v * self.side[i].0;
+            out[1] += v * self.side[i].1;
+        }
+        self.w = (w + 1) % part;
+        let (_, _, dry, wet) = self.bal;
+        (x * dry + out[0] * wet, y * dry + out[1] * wet)
+    }
 }
+
+/// The eight lines' settings: the four short (ms, side 1 left … -1 right, level), the four long (share of TIME, share of
+/// FEEDBACK, level; left right left right), each line's sweep (Hz) and how far it sweeps (s). The times, levels, sides and
+/// feedbacks are those of two of the patches Holdsworth made for the UD Stomp, read in its maker's patch list.
+struct Eight { short: [(f32, f32, f32); 4], long: [(f32, f32, f32); 4], rate: [f32; 8], deep: f32 }
+static EIGHT: [Eight; 2] = [
+    Eight { short: [(29.7, 1.0, 1.0), (40.0, -1.0, 1.0), (96.0, 0.5, 0.4), (110.0, -0.5, 0.4)],
+        long: [(300.0 / 461.0, 1.0, 0.5), (400.0 / 461.0, 0.89, 0.5), (355.0 / 461.0, 0.78, 0.5), (1.0, 0.67, 0.5)],
+        rate: [0.31, 0.37, 0.41, 0.34, 0.29, 0.33, 0.43, 0.27], deep: 0.0 },
+    Eight { short: [(23.6, 1.0, 1.0), (30.0, -1.0, 1.0), (38.1, -1.0, 1.0), (47.6, 1.0, 1.0)],
+        long: [(300.0 / 450.0, 1.0, 0.65), (400.0 / 450.0, 0.78, 0.65), (341.0 / 450.0, 0.96, 0.65), (1.0, 0.76, 0.65)],
+        rate: [0.35, 0.41, 0.44, 0.38, 0.33, 0.39, 0.49, 0.31], deep: 0.0011 }];
 
 /// A stereo chorus: two delay taps 5–20 ms, swept by a slow sine (a quarter turn apart left / right).
 pub struct Chorus { l: Vec<f32>, r: Vec<f32>, w: usize, ph: f32 }
@@ -641,6 +783,68 @@ impl BaseWidth {
 }
 
 #[cfg(test)]
+mod band_tests {
+    use super::*;
+    const SR: f32 = 48000.0;
+    /// What comes out of patch `mode` for one click, `secs` long, all of the patch (MIX 100 %), nothing darkened.
+    fn click(mode: usize, secs: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut d = Delay::new(SR);
+        let p = delays::patch(mode).unwrap();
+        (0..(secs * SR) as usize).map(|i| { let x = if i == 0 { 1.0 } else { 0.0 }; d.tick_bands(x, x, mode as u8, p, 1.0, SR, 1.0, 0.0, 1.0, false) }).unzip()
+    }
+    /// What there is within `ms` of `at` (ms): a click between two samples is in both.
+    fn around(x: &[f32], at: f32, ms: f32) -> f32 {
+        let i = |t: f32| ((t / 1000.0 * SR).max(0.0) as usize).min(x.len());
+        x[i(at - ms)..i(at + ms) + 1].iter().sum()
+    }
+    /// Every patch: each delay's first repeat at TAP of its time, the next ones its whole time apart, FEEDBACK as loud
+    /// each, on its side, at its level against the note.
+    #[test]
+    fn every_patch_repeats_when_and_as_loud_as_published() {
+        for (k, p) in delays::PATCHES.iter().enumerate() {
+            let (l, r) = click(delays::PLAIN + k, 1.6);
+            let (dry, wet) = p.balance(1.0);
+            assert!((l[0] - dry).abs() < 1e-6 && (dry * p.effect - wet * p.direct).abs() < 1e-4, "{}: the note against the delays", p.name);
+            // what should be there, all delays together (some fall on the same moment)
+            let still = |b: &delays::Band| b.depth == 0.0;
+            let sway = |b: &delays::Band| b.depth * delays::SWEEP * 1000.0;
+            let due: Vec<(f32, f32, f32, f32)> = p.bands.iter().flat_map(|b| (0..12).map(move |n| {
+                let g = b.sides();
+                let a = (b.back / 10.0).powi(n) * wet;
+                (b.ms * (b.tap / 100.0 + n as f32), g.0 * a, g.1 * a, if still(b) { 0.03 } else { sway(b) * (b.tap / 100.0 + n as f32) })
+            })).collect();
+            let mut seen = 0;
+            for (at, gl, gr, reach) in &due {
+                if *at > 1500.0 || gl.hypot(*gr) == 0.0 { continue; }
+                // alone in its moment: those of the others close to it left out
+                if due.iter().filter(|o| (o.0 - at).abs() < reach + o.3 + 0.2 && o.1.hypot(o.2) > 0.0).count() > 1 { continue; }
+                let mid = at + reach / 2.0 * f32::from(*reach > 0.1);
+                let w = reach / 2.0 + 0.1;
+                let (a, b) = (around(&l, mid, w), around(&r, mid, w));
+                assert!((a - gl).abs() < 0.02 && (b - gr).abs() < 0.02, "{} at {at} ms: {a:.3} {b:.3}, published {gl:.3} {gr:.3}", p.name);
+                seen += 1;
+            }
+            assert!(seen >= p.bands.len().min(4), "{}: {seen} looked at", p.name);
+        }
+    }
+    /// Read off Yamaha's list by eye, not through the table: lead 1, chorus 10 (TAP), two mics (one turned over).
+    #[test]
+    fn a_few_checked_by_hand() {
+        let find = |n: &str| delays::PLAIN + delays::PATCHES.iter().position(|p| p.name == n).unwrap();
+        let (l, r) = click(find("lead 1"), 1.0);
+        for (x, y, at) in [(&l, &r, 29.7), (&r, &l, 40.0), (&l, &r, 300.0), (&r, &l, 400.0), (&l, &r, 355.0), (&r, &l, 461.0)] {
+            assert!(around(x, at, 0.1) > 0.1 && around(y, at, 0.1).abs() < 1e-4, "{at} ms");
+        }
+        assert!((around(&l, 300.0, 0.1) / around(&l, 29.7, 0.1) - 0.5).abs() < 0.01, "LEVEL 5 against 10");
+        assert!((around(&l, 600.0, 0.1) / around(&l, 300.0, 0.1) - 0.45).abs() < 0.01, "FEEDBACK 4.5");
+        let (l, _) = click(find("chorus 10"), 0.1);
+        assert!(around(&l, 19.4 * 0.254 + 0.3, 0.5) > 0.1 && around(&l, 19.4, 1.3).abs() < 1e-4, "TAP 25.4: taken out early, once");
+        let (l, r) = click(find("two mics"), 0.1);
+        assert!(around(&l, 5.25, 0.1) > 0.1 && around(&r, 5.48, 0.1) < -0.1);
+        assert!(click(find("swell 2"), 0.01).0[0] == 0.0, "no note of its own");
+    }
+}
+#[cfg(test)]
 mod adsr_tests {
     use super::Adsr;
     #[test]
@@ -656,5 +860,31 @@ mod adsr_tests {
         e.tick(0.01, 0.2, 0.3, 0.3, 48000.0);
         e.release();
         assert!((e.released_from() - 0.5).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod eight_tests {
+    use super::*;
+    /// A click through the eight lines (TIME 461 ms): each line's answer at its time and side, the long ones coming round again
+    /// quieter, none through another (nothing at the sum of two different lines' times).
+    #[test]
+    fn eight_lines_answer_side_by_side_and_repeat_only_themselves() {
+        let sr = 48000.0;
+        let mut d = Delay::new(sr);
+        let out: Vec<(f32, f32)> = (0..sr as usize * 2).map(|i| { let x = if i == 0 { 1.0 } else { 0.0 }; d.tick_eight(x, x, 0.461, 0.45, sr, false, 1.0, 0.0, 1.0) }).collect();
+        let at = |ms: f32| { let k = (ms * sr / 1000.0) as usize; out[k - 60..k + 60].iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0.abs()), m.1.max(v.1.abs()))) };
+        for (ms, left) in [(29.7, true), (40.0, false), (300.0, true), (400.0, false), (355.0, true), (461.0, false)] {
+            let (l, r) = at(ms);
+            let (near, far) = if left { (l, r) } else { (r, l) };
+            assert!(near > 0.1 && far < near * 0.1, "{ms} ms: {l} {r}");
+        }
+        // round again, by its feedback
+        for (ms, back) in [(300.0, 0.45), (461.0, 0.45 * 0.67)] {
+            let (a, b) = (at(ms), at(ms * 2.0));
+            let k = b.0.max(b.1) / a.0.max(a.1);
+            assert!((k - back).abs() < 0.12, "{ms} ms repeats at {k}");
+        }
+        for ms in [700.0, 655.0, 755.0, 861.0] { let (l, r) = at(ms); assert!(l.max(r) < 0.01, "{ms} ms: no line feeds another ({l} {r})"); }
     }
 }

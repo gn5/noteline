@@ -346,6 +346,20 @@ impl<D: Copy> Transport<D> {
 /// meter: the host's bars are the song's), at `at`.
 pub fn host_start(app: &mut App, beats: f64, at: f64) {
     let song = &app.song;
+    if !song.one_meter() {
+        // bars in their own meters (2026-12-18): the host's quarter notes walked bar by bar in the order they play
+        let (mut n, mut left) = (0u64, beats.max(0.0));
+        loop {
+            let b = song.slot_beats(app.player.place_for_bar(song, n).0) as f64;
+            if left < b - 1e-6 || n >= 1 << 20 { break; }
+            left -= b; n += 1;
+        }
+        let (slot, route) = app.player.place_for_bar(song, n);
+        app.player.set_start_route(route);
+        app.player.host_bar = Some(n);
+        app.player.start_at(&app.song, slot, left.max(0.0) * 4.0, at);
+        return;
+    }
     let bpb = song.beats_per_bar as f64;
     let bar = (beats.max(0.0) / bpb).floor();
     let t = (beats.max(0.0) - bar * bpb) * 4.0;

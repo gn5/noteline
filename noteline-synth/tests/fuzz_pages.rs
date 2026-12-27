@@ -21,7 +21,7 @@ fn app(seed: u64) -> App {
         for ch in 0..=18 { for s in 0..6 { a.shell.au_values.insert((ch, s), info.params.iter().map(|p| p.default).collect()); a.shell.au_texts.insert((ch, s), said.clone()); } }
         a.shell.au_info.insert(id.to_string(), info);
     }
-    a.set_rigs([Rig { chain: vec![Plug::new("aumu:a:a", "One"), Plug::new(FX[0], "ValhallaSupermassive")], ..Rig::default() }, Rig::default()]);
+    a.set_rigs([Rig { chain: vec![Plug::new("aumu:a:a", "One"), Plug::new(FX[0], "ValhallaSupermassive")], own: noteline_core::rig::Own { on: seed % 4 > 1, preset: seed as usize * 7, ..Default::default() }, ..Rig::default() }, Rig::default()]);
     a
 }
 

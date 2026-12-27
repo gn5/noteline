@@ -19,8 +19,10 @@ mod plugs;       // Audio Unit effects on the SOUNDS page: list rows, their own 
 pub use plugs::PLUG_ROWS;
 mod pattern;     // editing notes, CC points, fx, chord groups, auditions, mute / solo
 mod multi;       // the multi sound: MULTI and its browser on the SOUNDS page
+mod own;         // the app's own sounds on the EWI's page: their browser, the phrase going round
 mod rigs;        // the EWI and SL88 pages: the rigs they play, their MIXER strips
 pub use rigs::{RigPage, RigRow};
+pub use own::{own_row, own_spot, OWN_ACROSS, OWN_ALL, OWN_MINE, OWN_ROWS, OWN_TALL};
 mod capture;     // the SAMPLE page: capturing a sound as a multisample
 mod sequence;    // the sequence list and the PLAY line
 mod marks;       // the marks map: repeats and jumps on the SEQ list's slots
@@ -30,7 +32,8 @@ mod rhythm_set;  // the rhythms its pages come with
 pub use rhythm::{Chain, Inner, RhyRow, RhyZone, RhythmSave, CHAINS, HITS, PAGES, PAGE_BARS, PAGE_CHAINS, PER_ROW, PROGRAMS, STEPS};
 use rhythm::Ask;
 mod perform;     // play mode: edit and velocity (pad A / B) play the notes and step on
-pub(crate) use perform::PerfAt;
+pub(crate) use perform::{PerfAt, BACK_AFTER};
+pub use perform::RING;
 mod session;     // the session text kept between launches
 mod sessions;    // the sessions page: eight pages of eight, each with its songs and the place in each
 pub mod tour;     // the first launch's six steps on the status line
@@ -168,9 +171,9 @@ pub const DRUM_LANES: usize = 12;
 struct Seen<T> { song: Song, heard: bool, what: std::sync::Arc<T> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field { Mode, Beats, Bpm, Meter, Ticks, Snap, Listen, Advance, Follow, Hold, Cue, Perform, Names, Score, ScoreKey, Staff, Shown, Transpose }
+pub enum Field { Mode, Beats, Bpm, Meter, Ticks, Snap, Listen, Advance, Follow, Hold, Cue, Perform, Ring, Names, Score, ScoreKey, Staff, Shown, Transpose }
 /// In ←→ order = left to right as `view::play` draws them (a test looks: play_line_order.rs).
-const FIELDS: [Field; 18] = [Field::Mode, Field::Beats, Field::Listen, Field::Advance, Field::Follow, Field::Cue, Field::Hold, Field::Perform, Field::Names, Field::Score, Field::ScoreKey, Field::Staff, Field::Shown, Field::Transpose, Field::Bpm, Field::Meter, Field::Ticks, Field::Snap];
+const FIELDS: [Field; 19] = [Field::Mode, Field::Beats, Field::Listen, Field::Advance, Field::Follow, Field::Cue, Field::Hold, Field::Perform, Field::Ring, Field::Names, Field::Score, Field::ScoreKey, Field::Staff, Field::Shown, Field::Transpose, Field::Bpm, Field::Meter, Field::Ticks, Field::Snap];
 
 /// Keys that act as "hold this, then press arrows".
 const HOLD_KEYS: [Act; 8] = [Act::Edit, Act::Velocity, Act::Length, Act::Scale, Act::Nudge, Act::Divide, Act::MoveCol, Act::PageMap];
@@ -494,6 +497,8 @@ pub struct App {
     /// Play mode (pad X + Y, keyboard H; the PLAY line's EDIT / PLAY): on the pattern, edit plays the cursor's column and
     /// velocity every column, each going on to the next note, instead of editing.
     pub perform: bool,
+    /// STOP on the PLAY line: the notes play mode plays stop by themselves `RING[ring]` after their key is let go (0: they don't).
+    pub ring: usize,
     /// NOTES on the PLAY line: each note's name as heard (D5, Cb3) where its fx labels go, on tuned columns.
     pub names: bool,
     /// SCORE on the PLAY line (2026-12-14): the song as a pianist's score over the lower half of the pattern screen (`view::score`).
@@ -503,8 +508,10 @@ pub struct App {
     /// (2026-12-14) the score as written: the notes before the global transpose (false: as heard, the transpose counted).
     /// The PLAY line's box right of SCORE, F+T, pad Y + R3, the command menu's PLAY.
     pub score_written: bool,
-    /// Play mode's keys down (edit / velocity / again): their ups are play mode's too.
-    pub(crate) perf: Vec<Act>,
+    /// Play mode's keys down (edit / velocity / again), each with the notes it struck (latch ids): their ups are play mode's too.
+    pub(crate) perf: Vec<(Act, Vec<u32>)>,
+    /// When the last key came up, where the shell says (`key_up_at`).
+    pub(crate) up_at: f64,
     /// Play mode's places: `last` = what the last A / B played (B: every column), `trail` = where each A / B played (Y walks back).
     pub(crate) perf_at: PerfAt,
     /// The seam view (G): the screen shows the second half of one pattern and the first half of the next.
@@ -548,6 +555,9 @@ pub struct App {
     /// What the EWI and the SL88 play (kept by the app, not in the song), and their pages.
     pub rigs: [crate::rig::Rig; RIGS],
     pub rig_page: RigPage,
+    /// the song the engine plays the EWI's own sound from, and what it was made of
+    own_song: Song,
+    own_was: Option<crate::rig::Own>,
     /// The RHY page (`rhythm`): an app of its own for its programs and their chain; `inner` in that one, None in the app itself.
     /// `rhythm_live`: it has the keys and the pad now; `nested`: a key is being handled (`side`).
     pub rhythm: Option<Box<App>>,
@@ -597,9 +607,9 @@ impl App {
         let files = Files::new(&song);
         let mut a = App {
             song, player: Player::new(),
-            cur_v: 0, cur_t: 0, cur_fx: None, fx_map: None, marks_map: None, marks_at: (0, 0), marks_x: None, fx_col: None, pat_anchor: None, view: 0, view_pos: vec![], pad: Default::default(), util_back: None, trk: TrkPage::default(), snd: SndPage::default(), mix: MixPage::default(), cap: CapPage::default(), help: HelpPage::default(), shell: Shell::default(), rigs: Default::default(), rig_page: Default::default(), setup: None, setup_row: 0, focus: Focus::Pattern,
+            cur_v: 0, cur_t: 0, cur_fx: None, fx_map: None, marks_map: None, marks_at: (0, 0), marks_x: None, fx_col: None, pat_anchor: None, view: 0, view_pos: vec![], pad: Default::default(), util_back: None, trk: TrkPage::default(), snd: SndPage::default(), mix: MixPage::default(), cap: CapPage::default(), help: HelpPage::default(), shell: Shell::default(), rigs: Default::default(), rig_page: Default::default(), own_song: own::small_song(), own_was: None, setup: None, setup_row: 0, focus: Focus::Pattern,
             seq_cur: 0, seq_anchor: None, seq_field: None, last_slot: 0,
-            keys: Default::default(), keys_file: None, follow: true, perform: false, names: false, score: false, tour: None, score_written: false, perf: vec![], perf_at: PerfAt::default(), seam: false, paper: false, layout: Layout::Columns, advance: Advance::Stay, listen: Audition::Chord, tick_exact: false, halo_at: None, ms_msg: None, merged: (f64::NEG_INFINITY, 0), last_key_at: f64::NEG_INFINITY, play_mode: PlayMode::BarStart, pre_beats: 1,
+            keys: Default::default(), keys_file: None, follow: true, perform: false, ring: 0, names: false, score: false, tour: None, score_written: false, perf: vec![], up_at: f64::NEG_INFINITY, perf_at: PerfAt::default(), seam: false, paper: false, layout: Layout::Columns, advance: Advance::Stay, listen: Audition::Chord, tick_exact: false, halo_at: None, ms_msg: None, merged: (f64::NEG_INFINITY, 0), last_key_at: f64::NEG_INFINITY, play_mode: PlayMode::BarStart, pre_beats: 1,
             clip: None, pending_oct: None, type_ref: None, input: Default::default(), files, sess: Default::default(),
             undo: vec![], redo: vec![], edit_group: None, settled: Default::default(), slots_seen: vec![], next_id: std::cell::Cell::new(1), score_seen: Default::default(), plan_seen: Default::default(),
             rhythm: None, inner: None, rhythm_live: false, nested: false,
@@ -662,6 +672,7 @@ impl App {
         self.nested = false;                                     // (a key that panicked left it set)
         self.player.schedule(&self.song, now);
         self.rhythm_along(now, LOOKAHEAD);
+        self.rhythm_follow(now);
         if let Some(np) = self.player.now_playing(now) {
             if !np.pre && self.follow && self.seq_cur != np.slot && np.slot < self.song.seq.len() && self.marks_map.is_none() {
                 self.seq_cur = np.slot; self.last_slot = np.slot;
@@ -670,7 +681,7 @@ impl App {
             }
             // the seam view pages by halves: the cursor goes to the playing half (the seam shows the cursor's)
             if !np.pre && self.follow && self.seam && !self.score && self.layout == Layout::Columns && np.slot == self.seq_cur {
-                let (g, end) = (self.song.grid(), self.song.bar_end());
+                let (g, end) = (self.song.grid(), self.song.slot_end(self.seq_cur));
                 let half = (end / g / 2) * g;
                 let (play_2nd, cur_2nd) = (key(np.step as f64) >= half, self.row_time() >= half);
                 if play_2nd != cur_2nd {
@@ -683,18 +694,19 @@ impl App {
             // (when that is in another bar than the one playing: onto the playhead)
             if let (false, true, Some((_, h))) = (np.pre, self.follow, self.half_cut()) {
                 if np.slot == self.seq_cur {
-                    let bar = self.song.bar_end();
-                    let first = self.view_slot() - self.view_slot() % self.stacked();
+                    let (at, len) = (self.page_pos(np.slot, 0), self.song.slot_end(np.slot));
                     let (pp, cp) = (self.page_pos(np.slot, key(np.step as f64)), self.page_pos(self.seq_cur, self.cur_t));
                     if (pp >= h) != (cp >= h) {
                         let mut to = if pp >= h { cp + h } else { cp - h };
-                        if first + (to / bar) as usize != np.slot { to = pp; }
-                        let t = to - (np.slot - first) as Tk * bar;
+                        if to < at || to >= at + len { to = pp; }
+                        let t = to - at;
                         self.set_row(self.voice(self.cur_v).nearest_row(t));
                         self.pat_anchor = None;
                     }
                 }
             }
+            // (no key pass after these: an fx slot the row it came to doesn't have is left)
+            if self.cur_fx.is_some_and(|i| i >= self.fx_slots()) { self.cur_fx = None; }
         }
     }
 }

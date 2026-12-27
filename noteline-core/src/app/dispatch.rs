@@ -99,7 +99,7 @@ impl App {
     pub(crate) fn duplicate(&mut self, now: f64) {
         if self.focus != Focus::Pattern { return; }
         let (t0, t1) = self.sel_span();
-        if t1 >= self.song.bar_end() { return; }
+        if t1 >= self.song.slot_end(self.view_slot()) { return; }
         let cols = self.sel_cols();
         let sel = self.pat_anchor.is_some();
         self.as_edit(now, |a| {
@@ -168,7 +168,10 @@ impl App {
             return;
         }
         if matches!(k, Key::S | Key::A | Key::F | Key::V) {
-            if !repeat && self.input.mod_down(k) && k == Key::V { self.act_down(Act::MoveCol, m, false, now); }   // V held: the column moves with the arrows
+            if !repeat && self.input.mod_down(k) {
+                if k == Key::V { self.act_down(Act::MoveCol, m, false, now); }   // V held: the column moves with the arrows
+                if k == Key::F { self.perf_at.back = self.perform_here().then_some((now + BACK_AFTER, false)); }   // play mode: held, it goes on back
+            }
             return;
         }
         self.input.mods_used();                                  // another key while it is down: not a tap
@@ -239,6 +242,11 @@ impl App {
                 }
                 return;
             }
+            // the EWI's page, on the app's own sounds: between them and the settings under them, family to family
+            Some((0, d)) if self.own_here() => {
+                if !repeat && !self.any_held() { self.last_key_at = now; self.own_stick(d); self.rigs_follow(); }
+                return;
+            }
             Some((0, d)) => {                                     // U I O P: the song
                 match d {
                     // I / O: the next / previous view (the views list on the left runs down)
@@ -267,6 +275,10 @@ impl App {
     }
 
     /// A key let go on the keyboard: a modifier letter that was only tapped does its tap job.
+    /// As `key_up`, with when (play mode's STOP counts from there).
+    pub fn key_up_at(&mut self, k: Key, now: f64) { self.came_up(now); self.key_up(k); }
+    /// Keys are coming up at `now` (before `pad_release_all`, `release_keys`).
+    pub fn came_up(&mut self, now: f64) { self.up_at = now; }
     pub fn key_up(&mut self, k: Key) { self.side(|a| a.key_up_on(k)) }
     fn key_up_on(&mut self, k: Key) {
         // a key that went down while the help waited goes up as it is; any other (held before) by its job
@@ -299,7 +311,9 @@ impl App {
         if self.sess.open && k == Key::V { let now = self.last_key_at; self.sess_key_up(Act::MoveCol, now); }   // (edit, velocity: `act_up_on`)
         if let Some(tapped) = self.input.mod_up(k) {
             let now = self.last_key_at;
+            let scrolled = k == Key::F && self.perf_at.back.take().is_some_and(|b| b.1);
             match k {
+                Key::F if scrolled => {}                         // (held, it went back already: no tap)
                 Key::V => {
                     self.act_up(Act::MoveCol);
                     if tapped {
@@ -358,9 +372,10 @@ impl App {
     pub fn act_up(&mut self, k: impl Into<Act>) { let k = k.into(); self.side(|a| a.act_up_on(k)) }
     fn act_up_on(&mut self, k: Act) {
         if self.sess.open && matches!(k, Act::Edit | Act::Velocity | Act::MoveCol) { let now = self.last_key_at; self.sess_key_up(k, now); }
-        if matches!(k, Act::Edit | Act::Velocity | Act::Length) && self.perform_up(k, self.last_key_at) { return; }
+        if matches!(k, Act::Edit | Act::Velocity | Act::Length) && self.perform_up(k, self.up_at.max(self.last_key_at)) { return; }
         if k == Act::Velocity { self.marks_map_up(); }
         if k == Act::Edit && matches!(self.focus, Focus::Sounds | Focus::Rig(_)) { self.plug_picked(); }
+        if k == Act::Edit { self.rig_page.from = None; }
         self.input.release(k);
         if k == Act::Edit && std::mem::take(&mut self.input.armed.fx_map) && self.focus == Focus::Pattern && self.fx_at().is_some() {
             self.fx_map = self.fx_at().and_then(|f| self.fx_map_pos(&f)).or(Some((0, 0)));   // edit tapped on an fx: the kinds

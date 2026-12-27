@@ -109,16 +109,19 @@ impl App {
     /// the whole page (score off, another layout, one tick on the whole page).
     pub fn half_cut(&self) -> Option<(Tk, Tk)> {
         if !self.score || self.layout != Layout::Columns { return None; }
-        let (span, g) = (self.song.bar_end() * self.stacked() as Tk, self.song.grid());
+        let (span, g) = (self.page_span(), self.song.grid());
         let h = (span / g / 2) * g;
         (h > 0).then_some((span, h))
     }
     /// Where slot `s`, time `t` is on the page the cursor is on (its bars one under the other), in `Tk` from its top.
     pub fn page_pos(&self, s: usize, t: Tk) -> Tk {
-        let n = self.stacked();
-        let first = self.view_slot() - self.view_slot() % n;
-        s.saturating_sub(first) as Tk * self.song.bar_end() + t
+        let first = self.page_first();
+        (first..s.max(first)).map(|i| self.song.slot_end(i)).sum::<Tk>() + t
     }
+    /// The page's first slot (its bars one under the other).
+    pub fn page_first(&self) -> usize { self.view_slot() - self.view_slot() % self.stacked() }
+    /// How long the page is: its bars, each in its own meter.
+    pub fn page_span(&self) -> Tk { let f = self.page_first(); (f..f + self.stacked()).map(|s| self.song.slot_end(s)).sum() }
     pub fn stacked(&self) -> usize {
         let on = match self.layout { Layout::Columns => !self.seam, Layout::Bars | Layout::Overview => true, Layout::Drums => false };
         if on { self.song.bars_shown.clamp(1, MAX_SHOWN) as usize } else { 1 }

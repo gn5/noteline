@@ -13,4 +13,5 @@
 
 # the demo songs built into the program (include_str!)
 !noteline-core/songs/*.song
+!noteline-core/songs/bach/*.song
 /dist

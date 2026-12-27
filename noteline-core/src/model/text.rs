@@ -64,7 +64,11 @@ impl Song {
         for (ch, path) in &self.multis { let _ = writeln!(s, "multi {ch} {}", name_out(path)); }
         for (ch, chain) in &self.plugins { plug_lines(&mut s, *ch, chain); }
         for p in &self.patterns {
-            s.push_str("pattern\n");
+            // "pattern meter 5": a bar in its own meter (older builds read it in the song's)
+            match p.first().map(|v| v.end).filter(|e| *e != self.bar_end()) {
+                Some(e) => { let _ = writeln!(s, "pattern meter {}", e / (4 * TK)); }
+                None => s.push_str("pattern\n"),
+            }
             fn body(s: &mut String, v: &Voice) {
                 s.push_str("rows");
                 // times in 16ths, lengths in % of a whole note (read back onto the same `Tk`: exact)
@@ -97,6 +101,7 @@ impl Song {
         if lines.next()? != "tracker 1" { return None; }
         let old = old_text(text);
         let mut song = Song { tracks: vec![], patterns: vec![], seq: vec![], loop_range: None, bpm: 120.0, beats_per_bar: 4, ticks: 4, plugins: BTreeMap::new(), sound_set: BTreeMap::new(), sound_locks: Default::default(), multis: BTreeMap::new(), views: vec![], sections: vec![], transpose: 0, bars_shown: 1, score_set: Default::default(), marks: vec![] };
+        let mut pat_beats: Vec<Option<u32>> = vec![];   // each pattern's own meter, if it has one
         let mut hid = false;   // the lines after "hidden" (in a voice) are what a shorter bar hid
         fn nums(it: std::str::SplitWhitespace) -> Option<Vec<f64>> { it.map(|x| x.parse::<f64>().ok().filter(|v| v.is_finite())).collect() }
         for line in lines {
@@ -181,7 +186,8 @@ impl Song {
                 "view" => song.views.push(it.map(|x| x.parse::<usize>().ok().filter(|c| *c >= 1).map(|c| c - 1)).collect::<Option<_>>()?),
                 "pattern" => {
                     if song.patterns.len() > max_pat { return None; }     // more than the app makes: not a song of ours
-                    song.patterns.push(Pattern::default())
+                    song.patterns.push(Pattern::default());
+                    pat_beats.push(if it.next() == Some("meter") { it.next().and_then(|b| b.parse::<u32>().ok()).filter(|b| (1..=7).contains(b)) } else { None });
                 }
                 "voice" => { hid = false; song.patterns.last_mut()?.push(Voice { rows: vec![], splits: vec![], notes: BTreeMap::new(), points: BTreeMap::new(), links: vec![], end: STEPS as Tk * TK, grid: TK, hidden: None }) }
                 "hidden" => {
@@ -229,8 +235,9 @@ impl Song {
         if nt == 0 || nt > MAX_TRACKS || song.seq.is_empty() || song.patterns.is_empty() { return None; }
         if song.seq.iter().any(|p| *p >= song.patterns.len()) { return None; }
         if !song.views.is_empty() { song.views = song.views(); }   // only columns that exist, each once, seven at most
-        let (end, grid) = (song.bar_end(), song.grid());
-        for p in &mut song.patterns {
+        let grid = song.grid();
+        for (pi, p) in song.patterns.iter_mut().enumerate() {
+            let end = pat_beats.get(pi).copied().flatten().unwrap_or(song.beats_per_bar) as Tk * 4 * TK;
             for v in p.iter_mut() {
                 v.end = end; v.grid = grid;
                 v.notes.retain(|k, _| *k < end); v.points.retain(|k, _| *k < end);
@@ -245,7 +252,7 @@ impl Song {
                 if v.hidden.as_ref().is_some_and(|h| h.end <= end || (h.rows.is_empty() && h.notes.is_empty() && h.points.is_empty() && h.splits.is_empty() && h.links.is_empty())) { v.hidden = None; }
             }
         }
-        if song.patterns.iter().any(|p| p.len() != nt || p.iter().any(|v| v.rows.is_empty() || v.rows.iter().any(|r| !(0..end).contains(r)) || v.rows.windows(2).any(|w| w[1] <= w[0]))) { return None; }
+        if song.patterns.iter().any(|p| p.len() != nt || p.iter().any(|v| v.rows.is_empty() || v.rows.iter().any(|r| !(0..v.end).contains(r)) || v.rows.windows(2).any(|w| w[1] <= w[0]))) { return None; }
         if let Some((a, b)) = song.loop_range { if a > b || b >= song.seq.len() { song.loop_range = None; } }
         if !(20.0..=300.0).contains(&song.bpm) { song.bpm = 120.0; }
         song.clamp_points();

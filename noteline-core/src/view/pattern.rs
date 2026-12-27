@@ -114,7 +114,7 @@ pub const DEGREE_COLORS: [Color; 12] = [
     0x5af2f2, 0xf2a65a, 0x5a5af2, 0xa6f25a, 0xf25af2, 0x5af2a6,
 ];
 
-pub(super) fn draw_overview(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> Option<f64>, now: f64) { let geo = Geo::screen(app);
+pub(super) fn draw_overview(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> Option<f64>, now: f64) {
     let pat = app.focus == Focus::Pattern;
     let voices = app.ov_voices();
     // each of the six cells stacks the song's BARS of them, one under the other
@@ -123,11 +123,12 @@ pub(super) fn draw_overview(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> 
         let s = app.bar_first() + k * m;
         if s >= app.song.seq.len() { break; }
         let pieces = stack_pieces(app, s, m);
+        let geo = Geo::span(app, &pieces);                    // this cell's bars, each in its own meter
         let (x, mine) = (bar_x(k), pieces.iter().any(|p| p.0 == Some(app.view_slot())));
         stack_marks(c, app, x, OV_X + voices.len() as f32 * OV_SP, OV_X + voices.len() as f32 * OV_SP + 6.0, &pieces);
         // the bar's place in the sequence (its slot), not its pattern: a repeated pattern still reads as a new bar; its marks
         bar_heading(c, app, x, s, mine && pat);
-        for (t, (d, cl)) in tick_dots(geo, 0.0) { c.disc(x, geo.time_y(t), d / 2.0, if mine { cl } else { dim(cl, 0.75) }); }
+        for (t, (d, cl)) in piece_dots(app, geo, &pieces) { c.disc(x, geo.time_y(t), d / 2.0, if mine { cl } else { dim(cl, 0.75) }); }
         // the start / end locks (I / O), as on the other views' dot lines
         for (l, start) in [(app.player.lock_start, true), (app.player.lock_end, false)] {
             let Some((ls, lt)) = l else { continue };
@@ -219,11 +220,12 @@ pub(super) fn draw_overview(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> 
 /// One column of notes at `x`: `sv` is what it shows (`shown`, or one slot's voice in the bars view,
 /// where `bar` names the slot for the header and says whether it is the cursor's).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_voice(c: &mut Canvas, app: &App, vi: usize, x: f32, sv: (Voice, Vec<(usize, usize)>), bar: Option<usize>, play_step: Option<usize>, play_f: Option<f64>, now: f64) { let geo = Geo::screen(app);
+pub(super) fn draw_voice(c: &mut Canvas, app: &App, vi: usize, x: f32, sv: (Voice, Vec<(usize, usize)>), bar: Option<usize>, play_step: Option<usize>, play_f: Option<f64>, now: f64) {
     let cx = x + RX;
     let (vd, org) = sv; let v = &vd; let t = &app.song.tracks[vi];
     // what this column shows: the bars view's cell (`bar` = its first slot, then as many as it stacks), else the screen
     let pieces = match bar { Some(s) => stack_pieces(app, s, app.stacked()), None => screen_pieces(app) };
+    let geo = match bar { Some(_) => Geo::span(app, &pieces), None => Geo::screen(app) };     // (a cell: its own bars' length)
     let has_cur = pieces.iter().any(|p| p.0 == Some(app.view_slot()));
     let cur_r = if vi == app.cur_v { org.iter().position(|o| *o == (app.view_slot(), app.cur_s())) } else { None };
     let pat = app.focus == Focus::Pattern;
@@ -262,7 +264,7 @@ pub(super) fn draw_voice(c: &mut Canvas, app: &App, vi: usize, x: f32, sv: (Voic
     // no colour bar under the header: the column's colour is its length bars (the overview keeps one)
     // columns away from the cursor: dots, bars and velocity a little dimmer; numbers and fx stay bright
     let fade = if pat && !mine { 0.75 } else { 1.0 };
-    for (t, (d, cl)) in tick_dots(geo, if seam(app).is_some() { geo.half() } else { half_page(app).map_or(0.0, |h| time_of(h.0)) }) { c.disc(x, geo.time_y(t), d / 2.0, dim(cl, fade)); }
+    for (t, (d, cl)) in piece_dots(app, geo, &pieces) { c.disc(x, geo.time_y(t), d / 2.0, dim(cl, fade)); }
     // the start / end locks (I / O) on the dot line: brackets opening down (start) and closing up (end)
     for (l, start) in [(app.player.lock_start, true), (app.player.lock_end, false)] {
         let Some((ls, lt)) = l else { continue };
@@ -310,11 +312,14 @@ pub(super) fn draw_voice(c: &mut Canvas, app: &App, vi: usize, x: f32, sv: (Voic
     let names = app.names && app.song.tuned(vi);
     // the bars view: a note from an earlier bar that is still sounding goes on from this bar's top
     if let Some(s) = bar {
-        for back in 1..=if app.inner.is_some() { 0 } else { s.min((time_of(MAX_LEN) / geo.one).ceil() as usize) } {      // (RHY's programs don't follow each other)
+        let mut since = 0;                                     // from the earlier bar's start to this one's (each its own length)
+        for back in 1..=if app.inner.is_some() { 0 } else { s } {      // (RHY's programs don't follow each other)
+            since += app.song.slot_end(s - back);
+            if since > MAX_LEN + app.song.slot_end(s - back) { break; }
             let pv = &app.song.patterns[app.song.seq[s - back]][vi];
             for (k, n) in &pv.notes {
                 if n.is_blank() { continue; }
-                let carry = time_of(*k + n.off + n.len) - back as f64 * geo.one;
+                let carry = time_of(*k + n.off + n.len - since);
                 if carry <= 0.0 { continue; }
                 let y_end = disp_y(v, &l, geo.room, carry).min(geo.bottom());
                 let lc = if pv.linked_at(*k) { dim(col::LINKED, 0.8 * fade) } else { dim(colr, 0.62 * fade) };
@@ -399,7 +404,7 @@ pub const DRUM_COLORS: [Color; 12] = [
     0x5ad1ff, 0x5affc8, 0x9aff5a, 0x8a8aff, 0xd88aff, 0x4a9dff,
 ];
 
-pub(super) fn draw_drums(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> Option<f64>, now: f64) { let geo = Geo::of(&app.song);
+pub(super) fn draw_drums(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> Option<f64>, now: f64) {
     let pat = app.focus == Focus::Pattern;
     let lanes = app.drum_lanes();
     let split = app.drum_split();
@@ -408,6 +413,7 @@ pub(super) fn draw_drums(c: &mut Canvas, app: &App, glide: &dyn Fn(usize) -> Opt
     let sel = (pat && app.pat_anchor.is_some()).then(|| (app.sel_cols(), app.sel_span()));
     for k in 0..BARS_SHOWN {
         let s = app.bar_first() + k;
+        let geo = Geo::slot(&app.song, s);                     // (each bar in its own meter)
         if s >= app.song.seq.len() { break; }
         let (x, mine) = (bar_x(k), s == app.view_slot());
         let bx = x + 4.0;                                       // the first lane's left edge, right of the dots

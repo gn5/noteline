@@ -25,8 +25,14 @@ What sets it apart:
   late for feel.
 - **Ready to play.** Built-in sounds (piano-like keys, strings, pads, guitars, synths, drums), all fifteen of Bach's
   two-part inventions and his six cello suites, a drum and band demo, and a chord loop to improvise over.
+- **Plays along on a wind controller.** Plug in an EWI: 118 sounds made for breath, from warm saws and sung fusion leads
+  to bowed cellos, steady when blown softly and clear in every octave, their echoes stepping back while you play, tried with the arrows while a phrase goes round. Allan Holdsworth's
+  27 published delay patches go on any of them, two at a time if you like. Notes half way
+  between two fingerings can be left out without slowing your attacks ([more](docs/features.md)).
 
 ![A bar written live on the controller: hold A and push the left stick to type notes, then hear it](docs/clip.gif)
+
+![The EWI page: 118 sounds for breath side by side by family, the one playing and its settings under them](docs/screenshots/ewi_sounds.png)
 
 ## Who it's for
 
@@ -103,7 +109,7 @@ MIDI files from the files page.
 - **The plugin is tested only in Renoise.** Ableton Live doesn't pass a plugin's notes on, so there the app's MIDI port
   is the way (see [with a DAW](docs/start-here.md#with-a-daw)).
 - **Audio Unit plugins** (your synths and effects) load in the app, not inside the VST3.
-- **One person's project**, version 0.1: expect rough edges, and please [report them](../../issues).
+- **One person's project**, version 0.2: expect rough edges, and please [report them](../../issues).
 
 ## More
 

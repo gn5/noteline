@@ -22,7 +22,7 @@ Everything in detail: every key and button, the pages, the sounds, Audio Units, 
 
 The first build downloads one crate (`midir`, for CoreMIDI) and takes a minute.
 
-**SETUP page (F+8, the app only; in the plugin the host does this)**: on the right, what runs now (device, rate, buffer, device latency, CPU) and APP: the version and build number, when it was built, the commit it was built from (marked when there were changes not yet committed) and that commit's GitHub page, all filled in at every build. On the left, the audio OUTPUT device (system
+**SETUP page (F+8, the app only; in the plugin the host does this)**: on the right, what runs now (device, rate, buffer, device latency, CPU) and APP: the version and build number, when it was built, the commit it was built from (marked when there were changes not yet committed) and that commit's GitHub page (a downloaded release: the release's page), all filled in at every build. On the left, the audio OUTPUT device (system
 default or any output; the first time a USB interface such as a Scarlett 2i2 when one is plugged in), its SAMPLE
 RATE and BUFFER (frames and ms of latency; what you play on an instrument is heard within about two buffers: on a
 Scarlett 2i2 at 44.1 kHz 12 to 24 ms after the key at 512 frames, 4 to 7 ms at 128), the MIDI OUT port (the virtual **Noteline** port, or straight to a
@@ -41,7 +41,8 @@ name flashes when it sends something, and the last message is written at the rig
 cursor's column (its channel, so it plays the column's built-in sound or goes out on its channel), its own channel, channel
 1 to 16, only the cue (it plays nothing, it only gives the cue) or off. Other apps' ports and the IAC bus are listed too, off
 until you choose. An instrument unplugged lets its notes go, and gets its setting back when it returns. An Akai EWI and a
-Studiologic SL88 start on their own pages (next); the SL88's two side ports, DAW and LINK, start off.
+Studiologic SL88 start on their own pages (next); the SL88's two side ports, DAW and LINK, start off. A Yamaha
+P-45 (listed as "Digital Piano", the name it gives itself) starts on the SL88 page too.
 
 **The EWI and SL88 pages (the app, with sound).** Two live instruments with a page each at the top of the page map, EWI and
 SL88, always there. What one plays goes to a chain of its own: an Audio Unit instrument, then any effects. The chain belongs to
@@ -51,12 +52,88 @@ plugins are loaded the first time it is plugged in or its page is opened.
 
 On the left of the page: INSTRUMENT (D+arrows another one, → its settings, D its window), its effects (the same pages,
 presets, locks and drawings as on SOUNDS; "+ effect" adds one, BKSP takes it out), then ON, TRANSPOSE (semitones), INTO FX (the
-level into the first effect), VOLUME, PAN, MAIN REVERB, SEND and MUTE. D flips a switch, D+←→ / D+↑↓ change by 1 / 10, BKSP the
+level into the first effect), STEPS WAIT, LEAPS WAIT, WHILE MOVING and FX STEP BACK (the EWI's: below), VOLUME, PAN, MAIN REVERB, SEND and MUTE. D flips a switch, D+←→ / D+↑↓ change by 1 / 10, BKSP the
 default, ENTER (pad: LT held) plays a test note. On the right: the chain, the notes held (for a transposed one also the
 note fingered) and what it sends: breath (CC 2), expression, aftertouch, bend, sustain, whatever moves, then its level.
 The notes held show on the piano too.
 
-Cmd+Z doesn't reach these pages, so a plugin you take out or step past is remembered, as it was set, until you quit: pick it
+A patch of your own (whatever you make in a plugin's window) has its own line in INSTRUMENT's list, before the plugins: "emph · Surge
+XT" beside the plain "Surge XT". Trying the plugin's presets, another plugin or Noteline's sounds leaves it as it was, after a restart
+too; what you change while it plays is kept in it. BKSP on INSTRUMENT takes the instrument out and leaves the patch in the list; BKSP
+again right after takes it off the list too.
+
+STEPS WAIT, LEAPS WAIT and WHILE MOVING, on the EWI's page, are a key delay for clean slurs. Fingers never land all at once, so between two notes a wind controller plays
+the ones half way for a few thousandths of a second. With these on, a slurred note waits that long, and only the note your fingers settle on is played: STEPS WAIT for
+one or two semitones, LEAPS WAIT for a third or more, where most of the notes in between are and the ugliest. WHILE MOVING is for the changes
+that go through several: a note that comes while another still waits, or right after one, shows the fingers are on their way, so it waits this long, while a clean change
+keeps its own short wait. A note after silence always plays at once. D switches each on (8, 15 and 25 ms: good to start from), D+←→ / D+↑↓ change it (up to 50). For the quickest response bring the steps down, to 0 if you like; if you still hear notes in between, raise WHILE MOVING or the leaps. They are for one note at a time, work with every instrument on the page, plugins too, and are off to begin with. The
+EWI's own key delay holds every note back alike: leave that at 0 with these on.
+
+FX STEP BACK, on the EWI's page, keeps a fast line clear in a long reverb: the effects' reverb and echoes drop by that much at each new
+note and come back when you hold one or stop. The note itself never changes, nor do the plugin's own settings. Off to begin
+with; D switches it on (80 %) and off, D+arrows set how far. It works with any instrument on the page, and with the Valhalla
+effects (Supermassive, Delay, Plate, FutureVerb), whose mix the app knows how to take apart; others play on as they are.
+
+**The app's own sounds for the EWI.** D+arrows on INSTRUMENT, "Noteline's sounds" (first in the list, before your patches and the Audio Units):
+118 lead sounds made for breath, in place of the plugin and through the same effects after it. The plugin you had stays behind
+them, loaded and as it was: D+→ goes back to it (one you only pass on the way through the list doesn't take its place, and one you
+replace comes back as you had it, after a restart too).
+
+→ goes into them: all of them on one screen, side by side by family. The arrows go from one to the next, and it is the one that
+plays from then on, even in the middle of a note (they fade into each other). ENTER (pad: LT) has a phrase go round while your
+hands are on the keys, through every change of sound, until ENTER again or until you blow a note.
+PHRASE, under the sounds, says which: the last one you played (it is remembered as you play: at least three notes, over when you
+stop for a second and a half), the opening of Bach's first cello suite, a slow line, or one long note.
+
+- A (pad: LB) stars a sound, D (pad: A) goes to the next star: a short list of your own to compare.
+- Left stick ↓ (keyboard: I), from any sound: the settings worth a turn, on the one you left; left stick ↑ (O) back to the sounds. Left
+  stick ←→ (U / P) goes from family to family, and among the settings from column to column. (↓ from the last sound of a column gets
+  there too.) D+←→ / D+↑↓ change by 1 / 10, BKSP gives the sound's own back
+  (on the sounds: all of them), A locks one, so every sound you go to has it as you set it.
+- Another sound starts as it came, without what you changed in the last one. Two switches at the foot of the settings say otherwise (D flips them):
+  KEEP ON ALL SOUNDS locks every setting you changed, so they go along to every sound (the number beside it: how many are locked; "2 of 3": one more
+  was changed since, D takes it in; D again lets them all go). KEEP IN THIS SOUND has the sound keep your changes, also those you make later:
+  come back to it, after a restart too, and it is as you left it. It has a padlock in the list then, and BKSP on it changes nothing until the switch is off.
+  With both, a locked setting goes over a kept sound's own, which is there again once you unlock it.
+- In all of them the breath (CC 2) is the volume and opens the filter, and the plate under the thumb (CC 11) pushes the pitch a
+  little up, 15 cents at most: rocked, it is the vibrato. BREATH → LEVEL, BREATH → FILTER and PLATE VIBRATO set how much.
+  Blown softly, the tone holds steady (a breath that trembles by a step or two isn't heard as a flutter) and a note comes from
+  nothing and goes back to it.
+- WAVE is what the breath opens, and any of the sounds can have another: *simple* (saw, square, pulse, triangle, sine …), *instrument*
+  (violin, cello, flute, clarinet, oboe, horn, trumpet, voices), *bow reed* (a modelled bow or reed) and *noise* (two noises, and a
+  plucked string that dies away): D+←→ the kind, D+↑↓ one after the other, while you play. The rest of the sound stays as it is, its filter, breath, amp and echoes.
+  SECOND WAVE is the one beside it, SECOND LEVEL how much of it there is (0 %: none, whatever the wave). PULSE WIDTH is for the pulse.
+  Most waves are about as loud as the one they replace; the bowed cellos get quieter on another one: VOLUME evens it out.
+- ECHO PATCH puts one of the 27 delay patches Allan Holdsworth made for Yamaha's UD Stomp on any of the sounds, in the list's tabs
+  (D+←→ the kind, D+↑↓ one after the other, the times of its delays beside each): *lead* 1–9 (still echoes left and right),
+  *chorus* 1–12 (swept slowly, for clean sounds and long notes), *swell* 1–2 (loud echoes under slow breath; 2 has the echoes alone,
+  without the note) and *echo* (two mics, echo 1–3). ECHOES goes to 100 %: the note against the echoes as he had them, all in all as
+  loud as before; less of it, and there is more of the note. ECHO TONE darkens the repeats (100 %: not at all, as he had them). A on ECHO PATCH keeps the patch, and how
+  much of it, on every sound you go to; BKSP gives the sound's own echoes back. BODY, beside them, is the amp's guitar body.
+- SECOND PATCH puts another of the 27 on top of the first, or the same one again; SECOND ECHOES is how much of it. THE TWO GO says how: "in a row", the second
+  repeats what comes out of the first, its echoes too (a wide lead patch into a chorus); "side by side", both repeat the note and not each other, which
+  stays clearer. Either way the whole is about as loud as before. ECHO TONE and ECHOES STEP BACK work on both; A on SECOND PATCH keeps it with its amount and its way.
+- Echoes blur a line more than anything: the note before still rings under the new one. ECHOES STEP BACK turns them down by that much
+  at each change of note, and they come back when you hold a note or stop (0 %: they never do; echoes under 150 ms, which only make a
+  note wide, stay). SLUR EDGE starts each slurred note a touch brighter and louder, for a few hundredths of a second; lighter in
+  a fast run, and hardly at all after the half-way fingerings a wind controller sends between two notes.
+- The reverb is the effects on the left, the same for every sound; FX STEP BACK there does for them what ECHOES STEP BACK does for the echoes.
+- They keep their level and their clearness from the lowest octave to the highest, getting brighter evenly on the way up, as a
+  piano does (their filters follow the note: KEY, on the SOUNDS page). For a darker or a brighter one: CUTOFF, locked with A it
+  holds for all of them.
+
+The families: *saw* (one saw the breath opens, and its relatives), *legato* (sung guitar lines, dark on top, eight echoes side by
+side), *soft*, *axe synth* (the horns and reeds of a guitar synth played with breath: two reeds, far horn, shy sax), *smooth*
+(round leads with nothing sharp in them), *fusion* (synth solos: glides, sync, wah, rotary), *bowed* (cello, viola, violin and
+bass, from a model of a bow on a string: more breath presses the bow), *winds* (reeds, brass, voices; the saxophones and the
+clarinets from a model of a reed), *stacked* (a fifth, a fourth, an octave along with each
+note), *warm* (six more
+around warm saw and hot saw, each with one thing changed: hotter, darker, slurred, echoing), *singing*, matched to recordings of two fusion lead sounds: the *hollow* ones are a sustained guitar (rich low notes, high
+ones nearly pure, by the amp's BODY), the *pure* ones a guitar synth (a sine and a saw together: clear,
+never buzzy) and *glow*, the warm recipe from anything but a saw (pulses, sines the breath fills in, a horn, a bow). The same sounds are the
+instrument **wind** (WND) on the tracks page, where notes sound at full breath unless a CC 2 column gives them some.
+
+Cmd+Z doesn't reach these pages, so a plugin you take out or step past is remembered, as it was set, after a restart too: pick it
 again and it comes back so. BKSP on a setting gives back the preset's own value. Program and bank changes the instrument
 sends are ignored: the preset is the one picked here.
 
@@ -90,6 +167,10 @@ plays takes its chain in from the next bar; the arrow in the list marks the page
 tuplets, B nudges, S selects, Cmd+C / V copies (to and from the song's columns too), fx, G hears, Cmd+Z undoes (the page's own steps).
 The cursor stays in the bar.
 
+*FOLLOW*, the last of the settings on the left (D on it): while the chain plays, the large bar is always the one that
+sounds, and the cursor goes along in it. On the chains and the small bars the cursor stays where it is, and D, G and the others still mean its
+step or bar. Off to begin with: the large bar is then the cursor's. The app remembers it, and so does each session.
+
 *The small bars*, 01 to 24, show where the hits fall, the beats as lines under them; those the chain picked plays are bright. The
 arrows walk them, each shown large as you come onto it. D puts the bar on the chain's step the cursor was last on; on its +
 it adds a step, so D, D, D builds a chain. Z copies the bar to a free one and goes there (a variation to edit; the page needs an empty bar no chain plays), X + D empties it, G plays it
@@ -114,8 +195,8 @@ same again after it, X + D deletes it, A loops the step or the steps selected wi
 Without a loop the whole chain goes round; an empty chain is silent. The arrow marks the chain that plays. Picking another while it plays, or
 changing its steps or its loop, counts from the next bar.
 
-*The settings* are the page's, the same for every hit of every bar: ON, SOUND, NOTE, VEL, LENGTH (% of a whole note, as on the pattern), LEVEL and
-TICKS (the grid of all the bars, 1 to 9 a beat; hits keep their time). On a hit, D, X and C with the arrows change NOTE, VEL and LENGTH there
+*The settings* are the page's, the same for every hit of every bar: ON, SOUND, NOTE, VEL, LENGTH (% of a whole note, as on the pattern), LEVEL,
+TICKS (the grid of all the bars, 1 to 9 a beat; hits keep their time) and FOLLOW (above). On a hit, D, X and C with the arrows change NOTE, VEL and LENGTH there
 too: every hit changes. SOUND (D held: the list; D + ←→ its two groups) is a metronome's, tick, wood, clave, click or beep, or one of the
 twelve drums of the kit, where NOTE picks the drum and its variation as usual. The tick is short, dry and high, and steady from hit to hit;
 BKSP brings it back. They are the page's own: the song's drums are not touched. The hits go into the mix at the master, so
@@ -195,6 +276,7 @@ On the tracks page (F+4), the SOUND field (D+←→) picks one per column:
 | synth | FM synth lead: sines with a modulator an octave up, vibrato, delay |
 | macro | one sound, six models, few settings that each change a lot (below) |
 | wave | orchestral and vocal sounds from wavetables and formant filters: strings, brass, woodwinds, choirs, a voice (below) |
+| wind | lead sounds for a wind controller: breath is the volume and opens the filter (the EWI page has them side by side); a bowed-string and a reed model among its waves |
 | chip | NES / C64 / Game Boy style: pulse waves with pulse-width sweeps, triangle bass, noise drums, sync, ring, step tables, chords as arpeggios |
 | keys | harpsichord, lute, organs, pianos, clavinet, music box, bells |
 | drums | twelve kinds, one on each note of the octave (below), each played four ways by its octave |
@@ -263,6 +345,7 @@ Pads (see Multisamples).
 | chip | **nes**: nes pulse 25 · nes square · nes pulse 12 · nes lead · nes pluck — **bass**: tri bass · hit bass · nes tri bass · sub pulse — **sid**: c64 pwm · c64 sync · synced pwm · sid squelch · sid ring · sid saw+tri · sid pulse+tri · ring sweep · vib pulse — **lead**: gameboy wave · chip pluck · vibrato lead · gated pulse · crushed pulse · portamento · fm chime · echo lead · echo steps · wah pulse · duty wobble · late vib lead · bit drop · jet pulse — **sfx**: zap fx · metal buzz · explosion · laser · coin · power up · s&h bleeps · laser env · zap loop — **arp**: chord arp · chord arp 32 · chord up down — **drums**: tri kick · nes snare · nes hat · nes open hat · nes crash · nes noise — **pad still**: still nes tri · still square — **pad slow**: slow pwm |
 | keys | **early**: harpsichord · lute stop · clavinet · comb clav · jet clav — **organ**: church organ · rock organ · leslie organ · organ perc · pedal organ — **piano**: piano · e piano · fm e piano · lofi piano · wurli trem · eq piano · phased rhodes · fm tine — **mallet**: music box · bells · fm marimba · vibraphone — **fusion**: suitcase · mutron clav · jazz organ · scream organ — **metronome**: tick · wood block · clave · click · beep — **pad still**: still flutes · still pipes · still reeds — **pad slow**: slow harmonium |
 | wave | **strings**: strings · slow strings · pizzicato · staccato str · epic strings — **brass**: brass · soft horn · brass stab · cinematic horn — **winds**: flute · clarinet · oboe — **choir**: choir aah · choir ooh · voice · epic choir · dark choir · 8-bit choir — **pad**: glass pad · synth pad — **pad still**: still horns · still winds · still bells — **pad slow**: slow section · slow oohs · slow choir · slow glass |
+| wind | **saw**: breath saw · warm saw · early saw · twin saw · wide saw · octave saw · saw square · singing saw · hot saw · drift saw · slow saw · super saw — **legato**: legato lead · liquid lead · violin lead · chorus lead · echo swells · solo voice · outside lines — **soft**: sine lead · ocarina · triangle lead · round saw · soft pulse · dream lead — **axe synth**: axe horn · axe pulse · soft brass · glass lead · vocal lead · two reeds · bassoon · far horn · sad horn · a tone apart · panned pair · amped synth · shy sax · ballad flute · tine lead — **smooth**: velvet lead · cream lead · silk lead · late night · neck pickup · round solo · honey lead · smoke lead · warm wire · moon lead · felt brass · amber lead — **fusion**: ladder glide · three osc solo · biting solo · square solo · sync solo · eighties wind · wah solo · talking solo · rotary solo · fuzz solo · phased solo · reedy solo — **bowed**: suite cello · dark cello · close cello · slow bow · solo viola · solo violin · bass bow · old viol · cello pair · cello octaves · cello choir · cello lead · viola echoes · bowed saw · glass bow — **winds**: soft horn · trumpet · flugelhorn · saxophone · clarinet · flute · oboe · dark tenor · soprano · bass clarinet · wood pipe · hum · sung aah — **stacked**: fifths · fourths · fourths wide · octaves · ninths · minor thirds · sub saw — **warm**: ember saw · hotter saw · darker saw · ember echoes · slurred saw · hot echoes — **singing**: hollow lead · hollow saw · pure saw · pure lead — **glow**: warm pulse · hot pulse · pulse echoes · hot square · warm sine · folded sine · hot horn · hot bow · warm string |
 | macro | **lead**: classic · sync scream · phase lead · 8-bit lead — **pluck**: harpsichord · kalimba · fm bell — **pad**: supersaw pad — **bass**: fold bass — **pad still**: still fold · still phase · still fm — **pad slow**: slow fold |
 | drums | **rock**: classic · arena — **metal**: tight metal · blast beat · doom · crushed metal · click metal — **electronic**: industrial · synthwave 80s · 808 machine — **lofi**: 8-bit chip · lofi crush · 8-bit crushed — **fusion**: fusion kit |
 | multi | **plain**: init · pluck · swell — **filter**: dark · sweep — **colour**: tape · lofi · reverse — **space**: space — **pad still**: still · still dark — **pad slow**: slow · slow haze |
@@ -274,6 +357,7 @@ instrument has its own list. A note without one plays plain; a note whose articu
 | Sound | Articulations |
 |---|---|
 | lead | legato · slide in · fall · vibrato · octave · fifth · trill · pinch · dive · whammy |
+| wind | legato · slide in · fall · vibrato · octave · fifth · trill · pinch · dive · whammy |
 | synth | staccato · stab · swell · bright · octave · legato · vibrato |
 | guitar | pinch · harmonic · scrape · staccato · slide in · fall · tremolo · octave · dive · whammy |
 | clean | harmonic · staccato · slide in · hammer-on · tremolo · accent · thumb |
@@ -399,7 +483,7 @@ input, that is a different sound, with the others hardly. KEY: the filter follow
 middle C, so high notes stay as bright as low ones (FILTER 2 stays put). ENV DELAY: the filter envelope waits that long
 before it opens. ENV RESET off: a note played while another still sounds carries on that one's filter envelope instead
 of starting it again, so fast notes don't each get the opening sweep),
-ENVELOPE (attack, decay, sustain, release, TREMOLO: the VIBRATO group's LFO dips the level, full at the strike: at 100 % and a 16th it
+ENVELOPE (attack, decay, sustain, release, SLUR EDGE: a slurred note starts a touch brighter and louder; TREMOLO: the VIBRATO group's LFO dips the level, full at the strike: at 100 % and a 16th it
 chops held notes into a trance gate), VIBRATO (the sound's own LFO, as before; TEMPO: free, the LFO at RATE in Hz, or a note value of the song's tempo
 from 1/1 to 1/16 with triplets and a dotted 8th, restarting with each note; RATE, DEPTH: the vibrato (it comes in after a quarter
 second and carries on over legato and MONO notes), HUMAN: a player's vibrato rather than an LFO's (each note its own rate,
@@ -416,12 +500,17 @@ buzz, squelch (the C64 bass's falling filter), wah, echo; SPEED: a step each 60 
 notes held together on the channel play one at a time on one voice, a step each, up, down, up and down or in the order
 played, so a chord written in a chord group comes out as the chip arpeggio, and a key going down while it plays joins the
 turns; NES: pitches as the NES's timer plays them (high notes a little out of tune, as on the console) and its mix, where
-loud voices squash each other a little), AMP (drive, tight low end, mids, presence, cabinet), CHORUS, DELAY (mix,
+loud voices squash each other a little), AMP (drive, tight low end, mids, presence, cabinet; BODY: a guitar's body, off, dark, round, guitar, light or open: full up to about 1.2 kHz whatever note is played, then suddenly less, so low notes are rich and high ones nearly pure), CHORUS, DELAY (mix,
 feedback up to 105 % (over 100 the repeats grow: with BBD's DRIVE they sing and stay, without it they are held just under),
 time synced to the tempo, or free (TIME: straight 1/64, 1/32, 1/16, 1/8, 1/4, 1/2; dotted 32nd, 16th, 8th, quarter;
 triplet 32nd, 16th, 8th, quarter, half; free, FREE's 1–2000 ms whatever the tempo, from a short doubling to a slap; while D
 is held the list shows them in those four tabs, D+←→ the next tab, D+↑↓ the next time), MODE: ping-pong (the repeats bounce left and right), stereo (each side repeats on its
-own side) or mono (the repeats in the middle: with no feedback, the FamiTracker echo); CHORUS and DELAY start with ON, D tapped switches the effect off and on with its
+own side), mono (the repeats in the middle: with no feedback, the FamiTracker echo), eight lines (eight delays side by side, none feeding another: four short ones that make the note wide, four long ones that each repeat on their own; TIME is the longest, a second at most, and the others keep their share of it: how Allan Holdsworth set his) or eight chorus (the same, all swept slowly, for clean sounds; BBD's TONE darkens both, WOW sweeps them deeper), or one of 27 delay patches (below); the delay
+patches are those Allan Holdsworth made for Yamaha's UD Stomp (lead 1–9, chorus 1–12, swell 1–2, two mics, echo 1–3), up to
+eight delays side by side with the times, feedback, levels and sides Yamaha published: TIME, FREE, FEEDBACK, SPREAD and DRIVE
+say "patch", as it has its own, MIX 100 is the note against the echoes as he had them (picking one while MIX is at 0 puts it there), TONE darkens
+the repeats and WOW sweeps them deeper; BBD's STEP BACK turns the late echoes down at each new note and back up on a held one, 70 % on the breath sounds, off elsewhere (how fast and how deep the choruses are swept isn't published in Hz or ms, so that is a guess);
+CHORUS and DELAY start with ON, D tapped switches the effect off and on with its
 settings kept; the dot by the group's name says which: filled on, a ring off) and MIX (volume, pan, reverb, compression, GATE: a noise gate after the amp, closing under a threshold that rises
 with it (about -70 dB to -20 dB): hiss and tails go, the chugs stop dead between notes), FX (as on Elektron's Digitakt: BITS fewer bits, gritty; RATE the sample rate
 reduced, aliasing, hollow; OVERDRIVE a warm drive; each with a ROUTE: post, after the filter on the whole channel, or pre,
@@ -444,9 +533,9 @@ speaker after the chorus: MIX, SPEED 0 slow .. 100 fast, DEPTH, WIDTH: a horn fo
 pitch and level swinging between two mics; the rotors take a second or more to get up to a new speed, so the mod wheel sent to
 DEST rotary switches it as an organist would), then OSC 4 (LEVEL, WAVE saw, square, pulse, triangle or
 sine, INTERVAL in semitones from the note: 7 a fifth, 12 an octave, -12 under; FINE in cents: a fourth oscillator as on the
-Matriarch, through the same FM and pulse width as the others), PARA (PARA on: the voices go through the channel's one filter,
+Matriarch, through the same FM and pulse width as the others), PARA (in STEPS, beside CHORD; on: the voices go through the channel's one filter,
 which the newest note drives: its cutoff, its key tracking, its envelope, so each new note opens the filter again for the whole
-chord, as on a paraphonic synth; each note keeps its own level envelope; SPACING: the left filter half that many octaves lower,
+chord, as on a paraphonic synth; each note keeps its own level envelope), F SPACING (in MIX: the left filter half that many octaves lower,
 the right half higher, the Matriarch's stereo filters, also without PARA) and BBD (the delay as a bucket-brigade chip, when
 DELAY's MIX is up: TONE 100 % clear, lower each repeat darker; SPREAD the right side's time up to half as long again; WOW the
 time wobbling a few milliseconds, the repeats bending in pitch; DRIVE the chip's saturation inside the loop: the repeats
@@ -469,7 +558,7 @@ saw (falling), ramp (rising), exp (a fast fall), random (a new value each cycle,
 its own, never restarted: all notes share it), trig (each note starts it at the top), hold (runs free, each note keeps the
 value it found when it started), one (one cycle with the note, then stops: with ramp or exp an extra envelope), half (half a
 cycle, then stops); SPEED 4 bars to 1/32 of the song's tempo (dotted and triplet values too), or 0.1 to 30 Hz; DEPTH -100
-to 100 %; FADE in or out over up to 4 s from the note's start), each with its target beside it (see below). MOD (VEL DEST / DEPTH: how hard the note is struck sent
+to 100 %; FADE in or out over up to 4 s from the note's start), each with its target beside it (see below). MOD (BREATH DEST / DEPTH on the wind sound: the breath sent anywhere too; VEL DEST / DEPTH: how hard the note is struck sent
 to any of the same places, e.g. the cutoff for notes that are brighter played harder; AT DEST / DEPTH the same for
 aftertouch: channel pressure, or a key's own pressure, from a MIDI keyboard played into the tracker) and MOD 2 (KEY DEST / DEPTH: the note, from middle C, four octaves either
 way the whole depth: notes brighter or shorter the higher they are; RND DEST / DEPTH: a new random value at each note, held
@@ -505,7 +594,7 @@ redraws it as its settings change, so turning a knob shows what it does (as on a
 - FILTER, FILTER 2, WAH, FORMANT: the response over 20 Hz–20 kHz (the resonance's peak, the comb's teeth, the vowel's four
   bands; a tick where the filter envelope opens it to; WAH a bar where its pedal sweeps).
 - ENVELOPE, ENV 1–3, BREATH: the ADSR, each stage as long as its time (TREMOLO ripples the sustain).
-- AMP: the drive's curve and the tone (TIGHT, MIDS, PRESENCE, CABINET); FX: a sine through OVERDRIVE, BITS and RATE; MIX:
+- AMP: the drive's curve and the tone (TIGHT, MIDS, PRESENCE, CABINET, BODY); FX: a sine through OVERDRIVE, BITS and RATE; MIX:
   the level in to the level out (VOLUME, the compressor bending it over its threshold, the gate's cliff).
 - DELAY, BBD, the kit's delay: the echoes over four beats, each as loud as it is (ping-pong left up, right down in the big
   view; BBD's darker each time, its right side later by SPREAD).
@@ -833,7 +922,7 @@ G hear; below: Z divide, X velocity (X+D deletes), C length, V column, B nudge. 
 | F + S | the sessions, from any page: your songs and your place in each (see sessions below); again, X or Esc closes; controller: L3 |
 | F + U | rhythm on / off, from any page: the RHY page's chain of hits plays with the song; controller: the command menu, PLAY, rhythm |
 | F + Y | cue on / off: each bar of the loop goes round until you give the cue (see cue below); G gives it; controller: LB held + L3, LT gives it |
-| H | play mode on / off: D then plays the column, X every column, each on to the next note; C again, F tapped back up to the last note played (see edit / play) |
+| H | play mode on / off: D then plays the column, X every column, each on to the next note; C again, F tapped back up to the last note played, held on back note after note (see edit / play) |
 | G or Enter | hear: what the PLAY line's enter field says, held until Space (a column's next ENTER note stops its previous one), with the notes' fx as in playback: retriggers, rolls, bends, glides, palm mute, dead notes |
 | PLAY line icons | each field that picks from a few shows its choices as small icons before the value, the current one lit: from (\|▶ bar start, ↻ loop bar, \|↻\| loop seq, [ ] locks, ··\| before bar, ··▯ before cursor), enter (a stacked chord, a tick line, held notes = all sounding), then (a ring = stay, down and across = next note, straight down = next in column), follow. Waves and filter types on the SOUNDS page, and a column's type on the tracks page, have small pictures too. Holding D on one of them opens a list of the choices with what each does (as on the tracks page: channel, kind, root, scale, sound; a key fx: its scales) |
 | enter field | (PLAY line, D + arrows) what ENTER plays: chord (the note and the rest of its chord group) · tick (every note on that tick, in all columns, nudged ones within half a 16th) · all sounding (the note and, in every other column, the last note at or above the cursor; the piano strip shows the same). Muted columns stay quiet |
@@ -860,9 +949,10 @@ G hear; below: Z divide, X velocity (X+D deletes), C length, V column, B nudge. 
 | bars | (PLAY line, right end, left of the transpose: two stacked boxes, then how many; grey while 1) how many bars the columns layout shows at once, 1 to 4, one under the other: the song's next patterns in its sequence, each with its pattern number left of its first row, the beat dots starting again at each bar, the playhead running down through them. For a song in a short meter (3/8 written as three beats of two ticks: six rows a bar) two bars still fit the room of 16 rows; more than 16 rows squeeze in as a dense bar does. Pages turn by whole pages (two bars: 1–2, 3–4 …): the cursor walking off the last row goes on into the next bar, on the same page or the next one, and every edit lands on the real pattern under it. In the PLAY fields it comes after edit / play (→): D+arrows one more / one less, BKSP back to 1. The mono and harmonic views stack them too: each of their six places holds that many bars one under the other (a faint line and the slot number where the next starts), so at 2 they show twelve bars; their pages turn by six times that, while ←→ (and U / P in mono) still step bar by bar. The split view and the drum grid show one bar as before. Kept in the song (`shown 2`); Cmd+Z takes it back |
 | hold | (PLAY line, left of edit / play: two notes under a tie; outlined grey off, filled cyan on) for improvising over a held chord. On, a note that lasts until its own row of the next bar played, where the same pitch comes again on the same channel, rings on: no note-off, no new note-on. So a chord as long as its bar, looped (loop bar, the SEQ loop, the locks, or a pattern repeated in the sequence), is struck once and sounds until it changes, is muted or playback stops; between two chords, the notes they share ring through and the others are struck. Everything else is struck as without it: notes that stop earlier (C+→ to 100 % first), a pulse of repeated notes, notes with a retrigger, roll, bend, glide, re-pedal, palm mute, dead note or articulation, and drums. On the pad presets the others cross from chord to chord rather than being struck, and another sound picked meanwhile fades in (CROSSFADE, under Sounds). A different velocity on the ringing note is not heard until it is struck again. Sounds that die away by themselves (plucks, pianos) still do: pick one that sustains. D+←→ on the field, Y, the controller's Y held + L3 or the command menu's PLAY → hold switch it, while playing too: it counts from the next time round. The MIDI export strikes every note. In the plugin, when the host itself loops, its jump back strikes the chord again. Kept with the session, not in the song |
 | cue | (PLAY line, left of hold: an arrow hopping over a bar line; outlined grey off, filled cyan on) for improvising over a progression at your own pace. On, Space starts at the loop's first bar and goes round that bar until the cue: a touch on an instrument (chosen on SETUP), or G / ENTER on the pattern or the sequence (controller: LT). The bar is cut there and then and the loop's next bar starts from its top; after the last, the first. The loop is the one set in the sequence (A on its slots), else the bars between the play locks when from is locks, else the cursor's section; from shows it ("cue 01–03"). With hold on, a note both bars have at the same place rings through the cue; off, every note is struck. The status line says which bar comes next. Repeats and endings are not followed while it waits. D+←→ on the field, F+Y, LB held + L3 or the command menu's PLAY → cue switch it, while playing too (off: the song goes on from where it is, round the same loop when from is loop seq or locks). In the plugin, while the host plays, the host's bars are followed and nothing waits. Kept with the session, not in the song |
-| edit / play | (PLAY line, right end, left of the bars: EDIT outlined in grey, PLAY filled green) play mode, for playing a written piece rather than writing it. Pad X and Y pressed together (either first), the keyboard's H, or D+arrows on the field turn it on and off. On the pattern, A (keyboard D) plays the cursor's column with its chord group and B (keyboard X) every column in view on that tick, each ringing on after it is let go, until the cursor plays at or past the note's written end (its length), a step back goes before its start, or its column plays its next note (a column sounds one note at a time): when only one voice moves, a note held in another still sounds under it, and A plays legato. Menu / Space stops them all, as leaving play mode does; the cursor then already waits on the next note, A: that column's next, B: the next in any column that plays, on into the next bars of the sequence. On a row with nothing to play it goes to the next note first and plays that. Muted columns (or those outside a solo) stay quiet and B skips them. Around them: X (keyboard C) plays again what the last A / B played, ringing the same way, the cursor staying where it waits (a wrong note, or one to hear again); Y tapped (keyboard F tapped) puts the cursor back up on where the last A / B played, without playing, so A / B plays it again; tapped again, the one before, and so on back up what you played (A / B there go on from it, and Y comes back up to it). Y held + D-pad is still the next / previous note. Nothing is edited, and A, B and X start no combos; the D-pad, the sticks, LB, RB and the other buttons work as in edit mode. Kept in the session |
+| edit / play | (PLAY line, right end, left of the bars: EDIT outlined in grey, PLAY filled green) play mode, for playing a written piece rather than writing it. Pad X and Y pressed together (either first), the keyboard's H, or D+arrows on the field turn it on and off. On the pattern, A (keyboard D) plays the cursor's column with its chord group and B (keyboard X) every column in view on that tick, each ringing on after it is let go, until the cursor plays at or past the note's written end (its length), a step back goes before its start, or its column plays its next note (a column sounds one note at a time): when only one voice moves, a note held in another still sounds under it, and A plays legato. Menu / Space stops them all, as leaving play mode does; the cursor then already waits on the next note, A: that column's next, B: the next in any column that plays, on into the next bars of the sequence. On a row with nothing to play it goes to the next note first and plays that. Muted columns (or those outside a solo) stay quiet and B skips them. Around them: X (keyboard C) plays again what the last A / B played, ringing the same way, the cursor staying where it waits (a wrong note, or one to hear again); Y tapped (keyboard F tapped) puts the cursor back up on where the last A / B played, without playing, so A / B plays it again; tapped again, the one before, and so on back up what you played (A / B there go on from it, and Y comes back up to it), and past the first of them to the notes written before it (in the column if A played last, else in any), bar after bar. Held (0.4 s), Y keeps going back, ten notes a second, until you let go; another button meanwhile stops it, so Y held + D-pad is still the next / previous note. Nothing is edited, and A, B and X start no combos; the D-pad, the sticks, LB, RB and the other buttons work as in edit mode. Kept in the session |
+| stop after | (PLAY line, right beside EDIT / PLAY: a note running into a bar, outlined in grey; filled cyan with the time once set) how long a note played in play mode rings on after you let go of its button. Off (as it starts): it rings on as above, until its written end, its column's next note or Menu / Space. D+arrows pick 0.25, 0.5, 1, 2, 4 or 8 s: each note A, B or X plays sounds for as long as the button is held, then stops by itself that long after you let go, or sooner where it would have stopped anyway (its column's next note, its written end once you play on past it, Menu / Space). BKSP (X+D) back to off. ENTER's notes, the test notes and playback don't follow it. Kept in the session |
 | transpose | (PLAY line, right end, left of the bpm: an up and down arrow, then the semitones; grey while 0) the whole song moved by that many semitones when it plays, −24 to +24, for playing a finished song in another key without touching a note. In the PLAY fields it comes after follow (→): D+←→ ±1, D+↑↓ ±12, BKSP back to 0; it can change while playing (the notes struck from then on move). It goes on top of everything: each column's root and its key fx, so the final MIDI note is what it was plus the transpose. Every note column moves, ENTER and the edit previews too, the SOUNDS page's test note, the MIDI export and the piano strip's top marks (the note sent); drum columns never move (any column on the built-in kit's channel, a MIDI column moved onto it too, and MIDI channel 10 when nothing there has a sound: General MIDI's drums), nor CC and tempo columns. The screen still shows the degrees as written. A note pushed below 0 or above 127 is not sent (as when a root pushes it there). Kept in the song (`transpose -2`), so it travels with it; Cmd+Z takes it back |
-| bpm · 4/4 · ticks · snap | the right end of the PLAY line, always shown (dim while 120, 4/4, ·4, snap): the tempo, the meter (beats a bar / 4) and the ticks a beat (·4). In the PLAY fields they come after follow, edit / play, bars and transpose (→): D+←→ changes each, when stopped. Beats 1–7: fewer hide each bar's last beats (more bring them back as they were; kept in the song), more add empty ones. Ticks 1–9 a beat, as the last field says: **snap** puts every note on the tick nearest where it is heard, nudge 0; **exact** keeps every note where it is heard, nudged off its tick where needed (a note with no tick near it free gets a row of its own, CC points between ticks too); tuplets are cleared either way (Cmd+Z takes it back). N+arrows nudge up to half a tick. Up to 16 ticks a bar keep the usual row height (fewer sit in the middle of the screen); more squeeze into the room 16 take. A new song is one pattern in 4/4, 4 ticks a beat |
+| bpm · 4/4 · ticks · snap | the right end of the PLAY line, always shown (dim while 120, 4/4, ·4, snap): the tempo, the meter (beats a bar / 4: the cursor's bar's) and the ticks a beat (·4). In the PLAY fields they come after follow, edit / play, bars and transpose (→): D+←→ changes each, when stopped. Beats 1–7: fewer hide each bar's last beats (more bring them back as they were; kept in the song), more add empty ones. Each bar can have its own meter (a transcription going from 3/4 to 5/4 and back): on the meter D+←→ sets the bar the cursor is in (its pattern, so every slot that plays it), D+↑↓ every bar at once; a new pattern starts in the song's meter (the last one D+↑↓ set). The bars play one after the other each its own length (pre-roll, locks, a host's bars, the MIDI export with a time signature at each change), the bars view, the overview and BARS stack them each at its own length with its own beat dots, and the score writes a time signature where the meter changes. Kept in the song (`pattern meter 5`). A build from before 18 December 2026 reads a bar shorter than the song's meter as a full one, empty at its end, and can't read a song with a bar longer than the song's meter at all: update the app to open it. Ticks 1–9 a beat, as the last field says: **snap** puts every note on the tick nearest where it is heard, nudge 0; **exact** keeps every note where it is heard, nudged off its tick where needed (a note with no tick near it free gets a row of its own, CC points between ticks too); tuplets are cleared either way (Cmd+Z takes it back). N+arrows nudge up to half a tick. Up to 16 ticks a bar keep the usual row height (fewer sit in the middle of the screen); more squeeze into the room 16 take. A new song is one pattern in 4/4, 4 ticks a beat |
 | copy 2×4 | left of the tempo, once something is copied: what the copy buffer holds, rows × columns (one note: 1×1), in cyan |
 | Space | note-offs for the notes ENTER holds; with none held, play / stop (start mode and BPM: in the PLAY fields under the sequence; with "before cursor" or "before bar" the playhead runs through the pre-roll beats first) |
 
@@ -887,7 +977,7 @@ keyboard, so everything else (taps and holds, remaps) works the same.
 | D-pad | cursor (repeats when held) | — |
 | Left stick | the song: ←→ pattern, ↑↓ view (on SOUNDS: ←→ the sound's page, ↑↓ the sound) · Y held: ← start lock, → end lock | — |
 | L3 / R3 (sticks pressed in) | the sessions (see sessions below) / the score on and off (Y held + R3: the score as heard or as written) · RB held (or A held) + L3: undo · Y held + L3: hold on / off · LB held + L3: cue on / off · View held: redo (L3) / the last menu entry, cross or combo again (R3: divide by 3, move, View + R3: by 3 again) · R3 held, then L3: quit the app | — |
-| X + Y (together, either first) | play mode on / off: A then plays the column, B every column, each on to the next note; X again, Y tapped back up to the last note played (see edit / play) | — |
+| X + Y (together, either first) | play mode on / off: A then plays the column, B every column, each on to the next note; X again, Y tapped back up to the last note played, held on back note after note (see edit / play) | — |
 | A | add a note · do it (D) | edit: ←→ small, ↑↓ big (pitch: ←→ the scale, ↑↓ the octave; RT tapped: flat ↔ natural, RT held + ←→: semitones) · type a degree: left stick ↓ 1 ← 2 → 3 ↑ 4, LB 5, RB 6, Menu (or View) 7, Share 0, in the octave closest to the note it replaces (on an empty row: to the note above) · LT: hear it, the cursor stays |
 | B | — | velocity · B+A delete (X) |
 | X | — | select (S) |
@@ -977,9 +1067,9 @@ EWI and SL88 pages, the SAMPLE page, SETUP, your keys, the paper theme. Going to
 | | |
 |---|---|
 | ↑↓ ←→ | the pages · the page's sessions · the session's songs; U / P (left stick ←→) the previous / next page from anywhere |
-| D or G (A, LT) on a session | go there, on the song you left it in, as you left it; on an empty one: the open song goes in it |
+| D or G (A, LT) on a session | go there, on the song you left it in, as you left it; on an empty one: the open song goes in it (asked first, as below, if it is in another session) |
 | D on one of its songs | go to that song |
-| D on "+" under its songs | the open song into this session; it leaves the one it was in. A song never saved gets a file first (song 1, song 2 …) |
+| D on "+" under its songs | the open song into this session. If it is in another one it would leave that one: the page says which, press D again to move it. A song never saved gets a file first (song 1, song 2 …) |
 | D + arrows | name the session or the page: ←→ the letter, ↑↓ change it, kept when D is let go (Esc: left as it was). A session without a name shows its song's |
 | V + ↑↓ (RB) | move the session, on into the next page; on a song: move it in the list |
 | X + D or Backspace (B + A) | on a song: take it out of the session; on a session: empty it (press again to confirm); on a page: its name. Song files are never deleted here |

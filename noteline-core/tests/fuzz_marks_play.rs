@@ -74,16 +74,18 @@ fn run(seed: u64, len: usize, draw: bool) {
             now += 0.3 + r.n(30) as f64 * 0.1;                  // let it play a while
         } else {
             // the screen's settings: layouts, bars stacked, the seam, names, the transpose
-            match r.n(6) {
+            match r.n(8) {
                 0 => app.layout = [Layout::Columns, Layout::Bars, Layout::Overview, Layout::Drums][r.n(4) as usize],
                 1 => app.song.bars_shown = 1 + r.n(4) as u32,
                 2 => app.seam = !app.seam,
                 3 => app.names = !app.names,
                 4 => app.song.transpose = r.n(49) as i32 - 24,
+                5 | 6 => app.ring = r.n(7) as usize,              // play mode's STOP
                 _ => app.paper = !app.paper,
             }
         }
         now += 0.05;
+        app.pad_tick(now);                                     // (held: the D-pad repeats, Y goes on back)
         app.update(now);
         events.extend(app.player.drain(now + 0.05));
         check(&app, &format!("seed {seed} step {i}"));

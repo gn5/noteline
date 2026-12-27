@@ -16,6 +16,7 @@ mod keys;
 mod lead;
 mod multi;
 mod wave;
+pub(crate) mod wind;
 
 /// A preset: its name (the PRESET list) and the values it sets, by setting key (`params.rs`).
 pub(crate) struct PresetDef { pub name: &'static str, pub set: &'static [(&'static str, f32)] }
@@ -77,7 +78,7 @@ pub(crate) fn presets(sound: &str) -> &'static [PresetDef] {
         "lead" => lead::LEAD, "synth" => lead::SYNTH, "guitar" => guitar::GUITAR, "clean" => guitar::CLEAN,
         "bass" => bass::BASS, "fretless" => bass::FRETLESS, "chip" => chip::CHIP, "keys" => keys::KEYS,
         "wave" => wave::WAVE, "macro" => wave::MACRO, "drums" => drums::DRUMS,
-        "multi" => multi::MULTI,
+        "multi" => multi::MULTI, "wind" => wind::WIND,
         _ => &[PresetDef { name: "default", set: &[] }],
     }
 }
@@ -92,7 +93,7 @@ pub(crate) fn groups(sound: &str) -> Groups {
         "lead" => lead::LEAD_GROUPS, "synth" => lead::SYNTH_GROUPS, "guitar" => guitar::GUITAR_GROUPS, "clean" => guitar::CLEAN_GROUPS,
         "bass" => bass::BASS_GROUPS, "fretless" => bass::FRETLESS_GROUPS, "chip" => chip::CHIP_GROUPS, "keys" => keys::KEYS_GROUPS,
         "wave" => wave::WAVE_GROUPS, "macro" => wave::MACRO_GROUPS, "drums" => drums::DRUMS_GROUPS,
-        "multi" => multi::MULTI_GROUPS,
+        "multi" => multi::MULTI_GROUPS, "wind" => wind::WIND_GROUPS,
         _ => &[],
     }
 }
@@ -107,7 +108,7 @@ pub(crate) fn arts(sound: &str) -> &'static [Art] {
     match sound {
         "lead" => lead::LEAD_ARTS, "synth" => lead::SYNTH_ARTS, "guitar" => guitar::GUITAR_ARTS, "clean" => guitar::CLEAN_ARTS,
         "bass" => bass::BASS_ARTS, "fretless" => bass::FRETLESS_ARTS, "chip" => chip::CHIP_ARTS, "keys" => keys::KEYS_ARTS,
-        "wave" => wave::WAVE_ARTS, "macro" => wave::MACRO_ARTS, "drums" => drums::DRUMS_ARTS,
+        "wave" => wave::WAVE_ARTS, "macro" => wave::MACRO_ARTS, "drums" => drums::DRUMS_ARTS, "wind" => lead::LEAD_ARTS,
         _ => &[],
     }
 }

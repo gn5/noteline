@@ -58,7 +58,8 @@ fn hold(song: &Song, secs: f32) -> Held {
 #[test]
 fn every_sound_has_pads_that_hold() {
     let mut list = vec![];
-    for sound in SOUNDS.iter().skip(1).filter(|s| **s != "drums") {
+    // (the wind sound plays one line, held by the breath: no chords to hold)
+    for sound in SOUNDS.iter().skip(1).filter(|s| !["drums", "wind"].contains(s)) {
         let p = pads(sound);
         for tab in ["pad still", "pad slow"] { assert!(p.iter().any(|x| x.2 == tab), "{sound}: nothing under {tab}"); }
         if *sound != "multi" { list.extend(p.into_iter().map(|x| (*sound, x))); }

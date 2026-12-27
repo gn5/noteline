@@ -30,7 +30,8 @@ pub(super) fn draw_rig(c: &mut Canvas, app: &App, k: usize) {
         match r {
             RigRow::Inst => {
                 c.rect(24.0, y - 8.0, 4.0, 16.0, colour);
-                let name = rig.chain.first().filter(|p| p.is_instrument()).map(|p| p.name.to_uppercase());
+                let name = if rig.own.on { Some(crate::rig::OWN_NAME.to_uppercase()) } else { rig.chain.first().filter(|p| p.is_instrument()).map(|p| p.name.to_uppercase()) };
+                let name = match rig.patch { Some(k) if !rig.own.on => Some(rig.patch_name(k).to_uppercase()), _ => name };
                 let shown = clip_text(c, name.as_deref().unwrap_or("none yet"), Face::B13, 158.0);
                 c.text(&shown, 40.0, y, Face::B13, if here { col::TEXT } else { col::DIM }, Align::Left);
                 if here { c.stroke_rect(34.0, y - 11.0, 172.0, 22.0, box_col); if !inside { c.pop_at = Some((34.0, 206.0, y)); } }
@@ -44,7 +45,7 @@ pub(super) fn draw_rig(c: &mut Canvas, app: &App, k: usize) {
                 c.text(p.label, 40.0, y, Face::R12, col::DIM, Align::Left);
                 if is_switch(p.key) { switch(c, 200.0, y, v >= 0.5, if p.key == "mute" { col::MUTE } else { colour }); }
                 else {
-                    c.text(&p.show(v), 200.0, y, Face::B13, if v == p.default || p.key == "reverb" && !rig.main { col::DIM } else { col::TEXT }, Align::Right);
+                    c.text(&p.show(v), 200.0, y, Face::B13, if v == p.default || p.key == "reverb" && !rig.main || p.key == "duck" && !rig.can_duck() { col::DIM } else { col::TEXT }, Align::Right);
                     c.rect(40.0, y + 10.0, 160.0, 1.0, col::GUIDE);
                     let (a, b) = (p.place(p.default), p.place(v));
                     c.rect(40.0 + 160.0 * a.min(b), y + 9.5, (160.0 * (b - a).abs()).max(1.0), 2.0, colour);
@@ -60,6 +61,7 @@ pub(super) fn draw_rig(c: &mut Canvas, app: &App, k: usize) {
     match row {
         RigRow::Fx(s) => super::aufx::draw_plug(c, app, ch, s),
         RigRow::Add => super::aufx::draw_plug(c, app, ch, crate::app::ADD_FX),
+        RigRow::Inst if inside && rig.own.on => super::own::draw_own(c, app, colour),
         RigRow::Inst if inside => draw_au(c, app, ch),
         _ => draw_now(c, app, k, &names),
     }
@@ -70,10 +72,11 @@ fn draw_now(c: &mut Canvas, app: &App, k: usize, names: &[String]) {
     let (ch, colour, rig) = (rig_ch(k), col::RIG[k], &app.rigs[k]);
     // the instrument in the hands → its sound → effects → its strip
     let mut boxes: Vec<(String, String, bool)> = vec![(names.first().cloned().unwrap_or(KINDS[k].name.into()), if rig.transpose == 0 { String::new() } else { format!("{:+} st", rig.transpose) }, !names.is_empty())];
-    for (i, p) in rig.chain.iter().enumerate() {
+    if rig.own.on { boxes.push((crate::rig::OWN_NAME.to_uppercase(), app.own_name(), rig.on)); }
+    for (i, p) in rig.chain.iter().enumerate().filter(|(_, p)| !(rig.own.on && p.is_instrument())) {
         boxes.push((p.name.strip_prefix("Valhalla").unwrap_or(&p.name).to_uppercase(), if p.bypass { "off".into() } else { app.au_preset_name(ch, i) }, !p.bypass && rig.on));
     }
-    if rig.chain.is_empty() { boxes.push(("no instrument yet".into(), String::new(), false)); }
+    if !rig.own.on && rig.chain.is_empty() { boxes.push(("no instrument yet".into(), String::new(), false)); }
     boxes.push(("MIXER".into(), if rig.mute { "muted".into() } else { format!("{:+.1} dB{}", rig.volume, if rig.main { " · main reverb" } else { "" }) }, !rig.mute && rig.on));
     let gap = 26.0;
     let w = (((right(c) - X0) - gap * (boxes.len() - 1) as f32) / boxes.len() as f32).min(190.0);
@@ -88,14 +91,15 @@ fn draw_now(c: &mut Canvas, app: &App, k: usize, names: &[String]) {
         if i + 1 < boxes.len() {
             c.text("→", x + w + gap / 2.0, y + 23.0, Face::R12, if *on { colour } else { col::BOX_DIM }, Align::Center);
             // the level into the effects, where it applies
-            if i == 1 && rig.chain.len() > 1 && rig.drive != 0.0 { c.text(&format!("{:+.1}", rig.drive), x + w + gap / 2.0, y - 10.0, Face::R12, col::DIM, Align::Center); }
+            if i == 1 && boxes.len() > 3 && rig.drive != 0.0 { c.text(&format!("{:+.1}", rig.drive), x + w + gap / 2.0, y - 10.0, Face::R12, col::DIM, Align::Center); }
         }
     }
     let mut say = |t: &str, y: f32| { c.text(t, X0, y, Face::R12, col::DIM, Align::Left); };
     if !rig.on { say(&app.hint("Off: its plugins are not loaded and it plays nothing ({D} on ON, here or on the MIXER)."), 172.0); }
     else if names.is_empty() { say(&format!("Plug the {} in: it plays this by itself, whatever page you are on (SETUP, INSTRUMENTS, can send it elsewhere).", KINDS[k].name), 172.0); }
-    if !rig.has_instrument() {
-        say(&app.hint("{D} + arrows on INSTRUMENT pick what it plays (an Audio Unit); then + effect."), 194.0);
+    if !rig.sounds() {
+        if let Some((_, p)) = app.rig_page.drop.filter(|(r, p)| *r == k && *p < rig.patches.len()) { return say(&app.hint(&format!("{} is still in the list. {{BKSP}} again takes it off the list too.", rig.patch_name(p))), 194.0); }
+        say(&app.hint(if KINDS[k].wind { "{D} + arrows on INSTRUMENT pick what it plays: Noteline's own sounds or an Audio Unit; then + effect." } else { "{D} + arrows on INSTRUMENT pick what it plays (an Audio Unit); then + effect." }), 194.0);
         return;
     }
     let Some(e) = app.shell.rigs.get(k) else { return };

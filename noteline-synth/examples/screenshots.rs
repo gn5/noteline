@@ -356,6 +356,10 @@ fn main() {
     {
         let mut s = Shot::new(Song::two_five_one());
         s.app.go_to(Area::Rhythm);
+        s.pad(&[], &[Button::Left]);
+        s.pad(&[], &[Button::Down; 7]);                         // FOLLOW on, the last setting
+        s.pad(&[], &[Button::A, Button::Right]);
+        s.now += 0.1;
         s.pad(&[], &[Button::Right, Button::Down, Button::Right]);      // the pages: the second, its chains
         s.pad(&[], &[Button::Down; 4]);                         // two hits, one miss, a 16th later each bar
         s.pad(&[], &[Button::Right]);
@@ -410,6 +414,34 @@ fn main() {
         for (k, v) in [(0, 0.45f32), (1, 0.28)] { s.app.shell.meters.peaks[rig_ch(k) as usize].store(v.to_bits(), std::sync::atomic::Ordering::Relaxed); }
         s.app.go_to(Area::Rig(0));
         s.save("ewi");
+        // the same page with the app's own sounds: the browser, a phrase going round, a few starred
+        let was = s.app.rigs[0].own.clone();
+        s.app.rigs[0].own.on = true;
+        s.app.rigs[0].duck = noteline_core::rig::DUCK_ON;
+        s.app.rigs[0].own.stars = [0, 13, 37, 56, 77].into();
+        s.app.rigs[0].own.preset = s.app.own_columns().iter().find(|c| c.0 == "glow").map_or(0, |c| c.1[0]);
+        s.app.rigs[0].own.mine = [(1, Default::default()), (56, Default::default())].into();
+        s.app.rigs[0].own.set = [("attack".to_string(), 12.0), ("release".to_string(), 90.0)].into();
+        s.app.rigs[0].own.locks = ["attack".to_string(), "release".to_string()].into();
+        s.app.snd.param = Some(0);
+        s.app.rigs_changed();
+        let ev = noteline_core::phrase::demo(2, -12);
+        ewi.go_round(&ev);
+        s.save("ewi_sounds");
+        // ECHO PATCH and a second one after it, its list open
+        s.app.rigs[0].own.set = [("d_mode".to_string(), 7.0), ("d_mix".to_string(), 70.0), ("d2_patch".to_string(), 12.0)].into();
+        s.app.rigs[0].own.locks = ["d_mode".to_string()].into();
+        s.app.rig_page.own_at = noteline_core::app::OWN_ROWS.iter().position(|r| r.0 == "d2_patch");
+        s.app.rigs_changed();
+        s.app.act_down(Key::X, Mods::default(), false, s.now);
+        s.save("ewi_echoes");
+        s.app.act_up(Key::X);
+        s.app.rig_page.own_at = None;
+        ewi.stop();
+        s.app.snd.param = None;
+        s.app.rigs[0].own = was;
+        s.app.rigs[0].duck = 0.0;
+        s.app.rigs_changed();
         s.app.go_to(Area::Rig(1));
         s.save("sl88");
         s.app.go_to(Area::Mixer);
@@ -424,6 +456,7 @@ fn main() {
     s.app.cur_v = 1; s.app.set_row(0);
     s.pad(&[X], &[Y]);
     assert!(s.app.perform);
+    s.app.ring = 3;                                            // each note stops by itself a second after the button is let go
     for _ in 0..3 { s.pad(&[], &[A]); s.now += 0.3; }
     s.app.pad_down(B, s.now);
     s.now += 0.08;
@@ -455,6 +488,28 @@ fn main() {
     s.app.cur_v = 1; s.app.set_row(0);
     s.play(1.4);
     s.save("score");
+
+    // a meter per bar: 3/4, 5/4, 4/4, 3/4 (a tune of our own, a bass note a bar), the score over the columns with a time
+    // signature where it changes, the cursor in the 5/4 bar on the PLAY line's meter field
+    let bars: [(u32, &[(u32, i32, f64)], i32); 4] = [
+        (3, &[(0, 64, 25.0), (4, 67, 12.5), (6, 69, 12.5), (8, 72, 25.0)], 48),
+        (5, &[(0, 71, 12.5), (2, 69, 12.5), (4, 67, 25.0), (8, 64, 12.5), (10, 62, 12.5), (12, 64, 50.0)], 43),
+        (4, &[(0, 65, 25.0), (4, 69, 25.0), (8, 72, 12.5), (10, 71, 12.5), (12, 69, 25.0)], 41),
+        (3, &[(0, 67, 75.0)], 48)];
+    let mut t = String::from("tracker 1\ntk 63000\nbpm 92\nloop -\nseq 0 1 2 3\ntrack 0 0 0 name TUNE\ntrack 0 0 0 name BASS\n");
+    for (b, tune, bass) in bars {
+        let rows: String = (0..4 * b).map(|r| format!(" {r}")).collect();
+        t += &format!("pattern meter {b}\nvoice\nrows{rows}\n");
+        for (at, p, len) in tune { t += &format!("note {at} {p} 80 {len} 0\n"); }
+        t += &format!("voice\nrows{rows}\nnote 0 {bass} 70 {} 0\n", b as f64 * 25.0);
+    }
+    let mut s = Shot::new(Song::from_text(&t).expect("the meter shot's song"));
+    s.app.score = true;
+    s.app.song.bars_shown = 2;
+    s.app.seq_cur = 1; s.app.last_slot = 1; s.app.set_row(0);
+    s.app.go_to(Area::Play);
+    s.app.seq_field = Some(noteline_core::app::Field::Meter);
+    s.save("meter_per_bar");
 
     // the score's staves: a run up to the top of the piano under an 8va line, the left hand's staff written an octave
     // higher by hand (its clef marked 8vb), the STAFF box on the PLAY line

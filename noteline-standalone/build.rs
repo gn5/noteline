@@ -25,10 +25,17 @@ fn main() {
         },
         None => web,
     };
+    // a public release (release-mac.sh gives its page): that page, nothing of the repository it was built in
+    println!("cargo:rerun-if-env-changed=NOTELINE_RELEASE_PAGE");
+    let (commit, count, page) = match std::env::var("NOTELINE_RELEASE_PAGE") {
+        Ok(page) if !page.is_empty() => (String::new(), String::new(), page),
+        _ if commit.is_empty() || web.is_empty() => (commit, count, String::new()),
+        _ => { let page = format!("{web}/commit/{commit}"); (commit, count, page) }
+    };
     println!("cargo:rustc-env=NOTELINE_COMMIT={commit}");
     println!("cargo:rustc-env=NOTELINE_DIRTY={}", if dirty { "1" } else { "" });
     println!("cargo:rustc-env=NOTELINE_BUILT={built}");
     println!("cargo:rustc-env=NOTELINE_COUNT={count}");
-    println!("cargo:rustc-env=NOTELINE_REPO={web}");
+    println!("cargo:rustc-env=NOTELINE_PAGE={page}");
     println!("cargo:rerun-if-changed=.always-rebuild-version");
 }

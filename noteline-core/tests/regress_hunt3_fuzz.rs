@@ -422,7 +422,7 @@ fn field_edit(a: &mut App, f: Field, k: Key, now: f64) {
 fn meter_field_undo_keeps_locks() {
     let mut a = App::new(Song::demo()); a.set_library(lib("meter_undo"));
     a.player.lock_end = Some((0, key(14.0))); a.player.lock_start = Some((0, key(2.0))); a.play_mode = PlayMode::Locks;
-    field_edit(&mut a, Field::Meter, Key::Left, 1.0);
+    field_edit(&mut a, Field::Meter, Key::Down, 1.0);
     assert_eq!(a.song.beats_per_bar, 3);
     assert_eq!(a.player.lock_end, None);
     a.key_down(Key::Z, Mods { cmd: true, ..Mods::default() }, false, 1.1); a.key_up(Key::Z);

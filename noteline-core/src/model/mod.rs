@@ -293,7 +293,7 @@ pub const TRACK_NAME_LEN: usize = 8;
 
 /// A sound's three letters, for automatic track names (DRM1, GTR2, …).
 pub fn sound_code(sound: u8) -> &'static str {
-    ["MID", "LED", "GTR", "BAS", "DRM", "CLN", "FRT", "SYN", "MAC", "WAV", "CHP", "KEY", "MLT"][sound as usize % SOUNDS.len()]
+    ["MID", "LED", "GTR", "BAS", "DRM", "CLN", "FRT", "SYN", "MAC", "WAV", "CHP", "KEY", "MLT", "WND"][sound as usize % SOUNDS.len()]
 }
 
 /// The velocity and length (% of a whole note) new notes get on an instrument that wants its own (no note above).
@@ -302,7 +302,7 @@ pub fn sound_defaults(instrument: &str) -> Option<(i32, f64)> {
 }
 
 /// The built-in sounds a note column can use (the first: none, MIDI out). Saved by name.
-pub const SOUNDS: [&str; 13] = ["midi", "lead", "guitar", "bass", "drums", "clean", "fretless", "synth", "macro", "wave", "chip", "keys", "multi"];
+pub const SOUNDS: [&str; 14] = ["midi", "lead", "guitar", "bass", "drums", "clean", "fretless", "synth", "macro", "wave", "chip", "keys", "multi", "wind"];
 
 /// What a column holds: notes, a CC curve (points) sent as controller `cc` on the track's channel (CC 64 / 66 / 67: a
 /// pedal, stepped: `is_pedal`), or the song's tempo (points in bpm: `tempo`; the first such column plays).
@@ -537,15 +537,36 @@ impl Song {
     pub fn bar_steps(&self) -> usize { self.beats_per_bar as usize * 4 }
     /// Where a bar ends.
     pub fn bar_end(&self) -> Tk { self.bar_steps() as Tk * TK }
-    /// Beats a bar, 1 to 7: fewer hide the last beats (kept: more bring them back), more add empty ones.
+    /// Beats a bar for the whole song, 1 to 7 (every pattern, and the meter new patterns start in): fewer hide the
+    /// last beats (kept: more bring them back), more add empty ones.
     pub fn set_meter(&mut self, beats: u32) {
         let beats = beats.clamp(1, 7);
-        if beats == self.beats_per_bar { return; }
+        if beats == self.beats_per_bar && self.patterns.iter().all(|p| p.first().is_none_or(|v| v.end == self.bar_end())) { return; }
         self.beats_per_bar = beats;
         let end = self.bar_end();
-        for p in &mut self.patterns { for v in p.iter_mut() { v.set_end(end); } }
+        for p in &mut self.patterns { if p.iter().any(|v| v.end != end) { for v in p.iter_mut() { v.set_end(end); } } }
         self.settle_rows();
     }
+    /// Where pattern `p`'s bar ends: its own meter (2026-12-18, a meter per bar: every voice of a pattern ends there).
+    pub fn pat_end(&self, p: usize) -> Tk { self.patterns.get(p).and_then(|p| p.first()).map_or_else(|| self.bar_end(), |v| v.end) }
+    /// Where the bar of slot `s` ends.
+    pub fn slot_end(&self, s: usize) -> Tk { self.seq.get(s).map_or_else(|| self.bar_end(), |p| self.pat_end(*p)) }
+    /// Pattern `p`'s beats (its meter: n / 4).
+    pub fn pat_beats(&self, p: usize) -> u32 { (self.pat_end(p) / (4 * TK)) as u32 }
+    /// Slot `s`'s beats.
+    pub fn slot_beats(&self, s: usize) -> u32 { (self.slot_end(s) / (4 * TK)) as u32 }
+    /// Is every pattern in the song's meter?
+    pub fn one_meter(&self) -> bool { let e = self.bar_end(); self.patterns.iter().all(|p| p.first().is_none_or(|v| v.end == e)) }
+    /// Pattern `p` in `beats` / 4, 1 to 7 (every slot that plays it): as `set_meter`, for its bar only.
+    pub fn set_pat_meter(&mut self, p: usize, beats: u32) {
+        let end = beats.clamp(1, 7) as Tk * 4 * TK;
+        let Some(pat) = self.patterns.get_mut(p) else { return };
+        if pat.iter().all(|v| v.end == end) { return; }
+        for v in pat.iter_mut() { v.set_end(end); }
+        self.settle_rows();
+    }
+    /// Where slot `s` starts, from the sequence's start (16ths in `Tk`): the bars before it, each its own length.
+    pub fn slot_start(&self, s: usize) -> Tk { (0..s.min(self.seq.len())).map(|i| self.slot_end(i)).sum() }
     pub fn ensure_pattern(&mut self, i: usize) { while self.patterns.len() <= i { let p = self.empty_pattern(); self.patterns.push(p); } }
     /// A pattern added: its number (the next one; past MAX_PAT an empty one no slot plays and not in `taken`), None
     /// when all are in use.
@@ -599,8 +620,8 @@ impl Song {
         if SOUNDS.get(like.sound as usize) == Some(&"drums") || like.scale == chromatic() { (like.scale, like.root) = (0, 0); }
         let ch = (0..16u8).find(|c| !self.tracks.iter().any(|t| t.ch == *c)).unwrap_or(like.ch);
         self.tracks.insert(at, Track { ch, kind: TrackKind::Notes, mute: false, solo: false, sound: 0, name: String::new(), vel: DEFAULT_NOTE.vel, len: pct_of_len(DEFAULT_NOTE.len), ..like });   // always a note column (the tracks page turns it into CC)
-        let (end, grid) = (self.bar_end(), self.grid());
-        for p in &mut self.patterns { p.insert(at, Voice::grid_bar(end, grid)); }   // in the song's meter and ticks
+        let grid = self.grid();
+        for p in &mut self.patterns { let end = p.first().map_or(self.beats_per_bar as Tk * 4 * TK, |v| v.end); p.insert(at, Voice::grid_bar(end, grid)); }   // in its pattern's meter, the song's ticks
         // own views: the columns after it move up one; the new one goes beside the one it follows
         if !self.views.is_empty() {
             for v in &mut self.views { for c in v.iter_mut() { if *c >= at { *c += 1; } } }

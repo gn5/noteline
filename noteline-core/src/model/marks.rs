@@ -226,6 +226,10 @@ impl Song {
     pub fn route(&self) -> Vec<usize> { self.walk().map(|(s, _)| s).collect() }
     /// How many bars the song plays, start to end.
     pub fn route_len(&self) -> usize { if self.has_marks() { self.walk().count() } else { self.seq.len() } }
+    /// The bars the song plays start to end, as slots (in order, the repeats played out).
+    pub fn played(&self) -> Vec<usize> { if self.has_marks() { self.route() } else { (0..self.seq.len()).collect() } }
+    /// How long the song is start to end (16ths in `Tk`), each bar in its own meter.
+    pub fn route_tk(&self) -> crate::model::Tk { self.played().into_iter().map(|s| self.slot_end(s)).sum() }
     /// The slot and run state `bar` bars into the song, round again after its end (a host's bar number).
     pub fn route_at(&self, bar: u64) -> (usize, Route) {
         let len = self.route_len().max(1) as u64;

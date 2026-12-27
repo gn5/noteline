@@ -39,6 +39,8 @@ pub struct SoundParam {
     /// a pick's choices in the order shown (and stepped through), by their places; empty: as they are numbered. Lets a
     /// list that grows at its end (songs keep the number) show its new choices where they belong (the delay's TIME).
     pub order: &'static [u8],
+    /// a pick's choices in a few words each, by their places (the wind sound's presets, for the EWI page's list); empty: none
+    pub about: &'static [&'static str],
 }
 
 impl SoundParam {
@@ -215,7 +217,7 @@ pub const SND_BOTTOM: f32 = 584.0;
 /// From one line of groups to the next: the header and the gap, plus 24 px a setting.
 pub const SND_LINE_GAP: f32 = 40.0;
 /// Groups that start a line of their own (2026-11-25: LFO 1 under TIMBRE, FM 2, PHASER, FLANGER; ENV 1 under the LFOs and MOD).
-pub const LINE_STARTS: [&str; 2] = ["LFO 1", "ENV 1"];
+pub const LINE_STARTS: [&str; 3] = ["LFO 1", "ENV 1", "DELAY 2"];
 /// The SOUNDS page's lines: the groups (by their place in `groups`) on each, `grid_cols` to a line, a new one at
 /// `LINE_STARTS`.
 pub fn grid_lines(params: &[SoundParam]) -> Vec<Vec<usize>> {
@@ -297,6 +299,14 @@ impl SmpLive {
 /// How many of a chain's Audio Unit effects report what they do (`AuLive`).
 pub const AU_SLOTS: usize = 6;
 
+/// STEP BACK, a sample on: how far down the echoes (or a plugin's reverb) are, 0 to `full`, `since` samples after the note
+/// changed. Down within 6 ms as it does, for 0.22 s; up again over 0.35 s on a note still held, 0.12 s when nothing plays.
+pub fn step_back(back: f32, full: f32, playing: bool, since: usize, sr: f32) -> f32 {
+    let (to, secs) = if !playing { (0.0, 0.12) } else if since < (0.22 * sr) as usize { (full, 0.006) } else { (0.0, 0.35) };
+    let b = back + (to - back) / (secs * sr);
+    if to == 0.0 && b < 1e-4 { 0.0 } else { b }
+}
+
 /// What each Audio Unit effect is doing (2026-11-27, written by the standalone's rack after each block, relaxed stores
 /// only): per channel (16: the master) and place in its chain, [its input's peak, its output's peak, seconds since its
 /// input last went over -40 dB]; `blocks` counts the rack's blocks (a stream that stops, stops it).
@@ -336,8 +346,13 @@ pub const LIVE_GROUPS: [&str; LIVE_KINDS] = ["LFO 1", "LFO 2", "LFO 3", "ENV 1",
     // 2026-11-27, the master: its reverb's tail, EQ, glue, and the width and ceiling
     "REVERB", "EQ", "GLUE", "MASTER",
     // 2026-12-16: how one sound (or chord) gives way to the next
-    "CROSSFADE"];
-pub const LIVE_KINDS: usize = 52;
+    "CROSSFADE",
+    // 2026-12-23: what a wind controller's breath and thumb plate do
+    "WIND"];
+pub const LIVE_KINDS: usize = 53;
+/// The amp's BODY, one shape a choice (append only: songs keep the place): how many dB less above which frequency. "guitar" is
+/// Allan Holdsworth's lead on "0274" as measured from the recording; used by the engine and by the amp's drawing.
+pub const BODIES: [(f32, f32); 6] = [(0.0, 1180.0), (12.0, 1050.0), (9.0, 1250.0), (8.0, 1260.0), (5.0, 1180.0), (7.0, 1550.0)];
 pub const LIVE_LFO: usize = 0;
 pub const LIVE_ENV: usize = 3;
 pub const LIVE_VIB: usize = 6;
@@ -376,6 +391,7 @@ pub const LIVE_EQ: usize = 48;
 pub const LIVE_GLUE: usize = 49;
 pub const LIVE_MASTER: usize = 50;
 pub const LIVE_CROSS: usize = 51;
+pub const LIVE_WIND: usize = 52;
 /// Each thing's values (`Live::vals`, `LIVE_PER` each): an LFO its phase (0..1), value (-1..1) and how much of it its FADE
 /// lets through (0..1); an envelope (ENV 1–3, ENVELOPE, BREATH's) its level (0..1) and stage (1 attack, 2 decay, 3
 /// release); the vibrato its phase and how far its onset has come (0..1); the phaser and flanger their sweep's phase; the
@@ -389,7 +405,8 @@ pub const LIVE_CROSS: usize = 51;
 /// VOICE how many voices sound, how many are held and the newest's level; MOD the newest note's velocity and
 /// aftertouch; MOD 2 its key ((note - 60) / 48), its random value and the wheel (0..1); a drum the seconds since its
 /// newest hit and that hit's velocity; REVERB the seconds since the send last rose; GLUE the level it follows and its
-/// gain (dB); MASTER the peak going into the ceiling and the peak out; CROSSFADE how far the one under way has come (0..1).
+/// gain (dB); MASTER the peak going into the ceiling and the peak out; CROSSFADE how far the one under way has come (0..1); WIND the
+/// breath and the plate now (0..1).
 pub const LIVE_PER: usize = 3;
 pub const LIVE_VALS: usize = LIVE_PER * LIVE_KINDS;
 /// A set of `LIVE_GROUPS` things, by bit.
@@ -531,7 +548,7 @@ pub fn svf_db(mode: u8, hz: f32, fc: f32, k: f32) -> f32 {
     let num = match mode { 0 => 1.0, 1 => w * k.max(0.3), 2 => w * w, 3 => (1.0 - w * w).abs(), _ => 1.0 + w * w };
     20.0 * (num / d).max(1e-6).log10()
 }
-/// The filter TYPE `ty` (the engine's FILTERS: low band high notch peak, low 4, legacy lp / hp, comb + / −, eq) at `hz`,
+/// The filter TYPE `ty` (the engine's FILTERS: low band high notch peak, low 4, legacy lp / hp, comb + / −, eq, ladder) at `hz`,
 /// cut off at `fc`, resonance `res` (0..0.95): its gain in dB, as the engine's filter shapes the sound.
 pub fn filter_db(ty: u8, hz: f32, fc: f32, res: f32) -> f32 {
     let k = 2.0 - 2.0 * res;
@@ -558,6 +575,13 @@ pub fn filter_db(ty: u8, hz: f32, fc: f32, res: f32) -> f32 {
             let (br, bi) = (w * di / m, w * dr / m);
             let (re, im) = (1.0 + g * br, g * bi);
             10.0 * (re * re + im * im).max(1e-9).log10()
+        }
+        11 => {
+            // four one-pole low passes (1 + j w)^4, the last fed back 4.1 res times (`dsp::ladder`)
+            let (w, fb) = (hz / fc.max(1.0), 4.1 * res);
+            let (re, im) = (1.0 - w * w, 2.0 * w);                          // (1 + j w)²
+            let (re, im) = (re * re - im * im + fb, 2.0 * re * im);         // ^4, + the feedback
+            20.0 * (1.0 + 0.5 * fb).log10() - 10.0 * (re * re + im * im).max(1e-9).log10()
         }
         m => svf_db(m.min(4), hz, fc, k),
     }
@@ -803,6 +827,13 @@ impl SoundParam {
         let o = self.pick_order();
         let at = o.iter().position(|x| *x == v).unwrap_or(0) as i32;
         o[(at + d).clamp(0, o.len() as i32 - 1) as usize]
+    }
+    /// `v` changed by D + arrows: ←→ a step (a list in subgroups: the next one's first), ↑↓ ten (a list: one).
+    pub fn arrows(&self, v: f32, dx: i32, dy: i32) -> f32 {
+        if !self.sub.is_empty() {
+            let at = v.round().max(0.0) as usize;
+            (if dx != 0 { self.sub_jump(at, dx) } else { self.pick_step(at, -dy) }) as f32
+        } else { self.nudge(v, if dx != 0 { dx } else if matches!(self.fmt, Fmt::Pick(_)) { -dy } else { -dy * 10 }) }
     }
     /// The first choice of the subgroup `d` on from `v`'s (stops at the ends).
     pub fn sub_jump(&self, v: usize, d: i32) -> usize {

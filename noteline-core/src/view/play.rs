@@ -10,14 +10,14 @@ pub(super) fn draw_tempo(c: &mut Canvas, app: &App) -> f32 {
     let items = [
         (Field::Snap, if app.tick_exact { "exact".to_string() } else { "snap".to_string() }),
         (Field::Ticks, format!("·{}", app.song.ticks)),
-        (Field::Meter, format!("{}/4", app.song.beats_per_bar)),
+        (Field::Meter, format!("{}/4", app.song.slot_beats(app.view_slot()))),
         (Field::Bpm, if app.shell.bpm_editable { bpm.to_string() } else { format!("{bpm} host") }),
     ];
     let gap = |f: Field| if f == Field::Ticks { 2.0 } else { 14.0 };   // ·4 right after 4/4
     let mut x = RIGHT;
     for (f, text) in items.iter() {
         let here = in_fields && app.seq_field == Some(*f);
-        let quiet = !in_fields && match f { Field::Bpm => bpm == 120, Field::Meter => app.song.beats_per_bar == 4, Field::Snap => !app.tick_exact, _ => app.song.ticks == 4 };
+        let quiet = !in_fields && match f { Field::Bpm => bpm == 120, Field::Meter => app.song.slot_beats(app.view_slot()) == 4 && app.song.one_meter(), Field::Snap => !app.tick_exact, _ => app.song.ticks == 4 };
         let cl = if here || !quiet { col::TEXT } else { 0x8a8a8a };
         let w = c.measure(text, Face::B13);
         c.text(text, x - w, y, Face::B13, cl, Align::Left);
@@ -139,12 +139,29 @@ pub(super) fn draw_tempo(c: &mut Canvas, app: &App) -> f32 {
         }
         x = bx;
     }
+    // play mode's STOP, left of that, right beside EDIT / PLAY: a note cut off by a bar, outlined grey, while the notes ring
+    // on; else the time each stops after, on cyan
+    {
+        let here = in_fields && app.seq_field == Some(Field::Ring);
+        let on = app.ring > 0;
+        let text = if on { crate::app::RING[app.ring].1 } else { "" };
+        let w = if on { 10.0 + c.measure(text, Face::B12) } else { 30.0 };
+        let bx = x - 12.0 - w;
+        if on { c.rect(bx, y - 9.0, w, 18.0, col::CYAN); } else { c.stroke_rect(bx, y - 9.0, w, 18.0, 0x5a5a5a); }
+        if on { c.text(text, bx + 5.0, y, Face::B12, col::BG, Align::Left); } else { stop_icon(c, bx + 6.0, y, if here { col::TEXT } else { 0x8a8a8a }); }
+        if here {
+            if app.is_held(Act::Edit) { c.rect_a(bx - 4.0, y - 12.0, w + 8.0, 24.0, col::CYAN, 0.15); }
+            c.stroke_rect(bx - 4.0, y - 13.0, w + 9.0, 26.0, col::CYAN);
+            c.pop_at = Some((bx - 4.0, bx + w + 5.0, y));
+        }
+        x = bx;
+    }
     // edit or play mode, left of the bars: EDIT outlined in grey, PLAY filled green
     {
         let here = in_fields && app.seq_field == Some(Field::Perform);
         let text = if app.perform { "PLAY" } else { "EDIT" };
         let w = c.measure(text, Face::B12);
-        x -= 14.0;
+        x -= 5.0;
         let bx = x - w - 10.0;
         if app.perform {
             c.rect(bx, y - 9.0, w + 10.0, 18.0, col::LOOP);
@@ -196,6 +213,13 @@ pub(super) fn cue_icon(c: &mut Canvas, x: f32, y: f32, k: Color) {
     for (dx, dy) in [(-4.6, -0.6), (0.6, -4.6)] { c.line(x + 15.5, y + 3.6, x + 15.5 + dx, y + 3.6 + dy, 1.5, k); }
 }
 
+/// Play mode's STOP as a picture, 18 px wide from x, centred on y: a note sounding on (its head and a line) up to a bar.
+pub(super) fn stop_icon(c: &mut Canvas, x: f32, y: f32, k: Color) {
+    c.disc(x + 3.0, y, 2.8, k);
+    c.rect(x + 3.0, y - 0.75, 12.0, 1.5, k);
+    c.rect(x + 15.0, y - 5.5, 2.0, 11.0, k);
+}
+
 /// HOLD as a picture, 18 px wide from x, centred on y: two note heads joined by a tie.
 pub(super) fn hold_icon(c: &mut Canvas, x: f32, y: f32, k: Color) {
     for dx in [3.0, 15.0] { c.disc(x + dx, y + 3.0, 2.8, k); }
@@ -210,7 +234,7 @@ fn copy_text(c: &Canvas, app: &App, x: f32) -> Option<(String, f32)> {
     Some((n, at))
 }
 
-pub(super) fn draw_play_block(c: &mut Canvas, app: &App) { let geo = Geo::of(&app.song);
+pub(super) fn draw_play_block(c: &mut Canvas, app: &App) { let geo = Geo::slot(&app.song, app.view_slot());
     let tempo_x = draw_tempo(c, app);
     // one line under the columns: PLAY  from <mode>   beats <n>   bpm <n> 4/4   enter <K> then <A>.
     // In the PLAY fields all of it; elsewhere only what differs from the defaults (quiet otherwise)
@@ -273,12 +297,14 @@ pub(super) fn draw_play_block(c: &mut Canvas, app: &App) { let geo = Geo::of(&ap
     let gap = (30.0 - (wide(short, all_icons) - room).max(0.0) / 5.0).max(10.0);
     // else the icons only on the field the cursor is on, when they fit too (else its popup still shows them)
     let cur_icons = in_fields && app.seq_field.and_then(|f| play_choices(app, f)).is_some_and(|(n, _)| wide(true, false) + n as f32 * 21.0 + 4.0 <= room);
+    // and when even the closest fields would run into what is right of them: ENTER, then and follow as their icon alone
+    let small = px + wide(true, false) - 5.0 * 20.0 - 10.0 > tempo_x - 6.0;   // (the fields 10 px apart, no gap after the last)
     let from = from_text(short);
     let fields = [
         (Some(Field::Mode), "from", from, true, show_mode),
         (Some(Field::Beats), "beats", app.pre_beats.to_string(), beats_on, show_beats),
         (Some(Field::Bpm), "bpm", if app.shell.bpm_editable { bpm.to_string() } else { format!("{bpm} host") }, true, show_bpm),
-        (Some(Field::Meter), "", format!("{}/4", app.song.beats_per_bar), true, show_meter),
+        (Some(Field::Meter), "", format!("{}/4", app.song.slot_beats(app.view_slot())), true, show_meter),
         (Some(Field::Listen), "enter", app.listen.label().to_string(), true, show_enter),
         (Some(Field::Advance), "then", app.advance.label().to_string(), app.advance != Advance::Stay, show_enter),
         (Some(Field::Follow), "follow", if app.follow { "on".into() } else { "off".into() }, app.follow, show_follow),
@@ -292,6 +318,16 @@ pub(super) fn draw_play_block(c: &mut Canvas, app: &App) { let geo = Geo::of(&ap
     for (f, label, value, on, show) in fields.iter() {
         if !show { continue; }
         let f = f.unwrap();
+        if let Some((_, cur)) = play_choices(app, f).filter(|_| small && f != Field::Mode) {
+            let w = play_icon(c, f, cur, x, y, if *on { col::CYAN } else { 0x8a8a8a });
+            if in_fields && app.seq_field == Some(f) {
+                if app.is_held(Act::Edit) { c.rect_a(x - 4.0, y - 10.0, w + 8.0, 20.0, col::CYAN, 0.15); }
+                c.stroke_rect(x - 4.0, y - 11.0, w + 9.0, 22.0, col::CYAN);
+                c.pop_at = Some((x - 4.0, x + w + 5.0, y));
+            }
+            x += w + 16.0;
+            continue;
+        }
         let lw = c.text(label, x, y, Face::R12, col::DIM, Align::Left);
         let mut vx = if label.is_empty() && show_bpm { x - 24.0 } else if label.is_empty() { x } else { x + lw + 10.0 };   // the meter: right after the bpm
         // the choices as small icons, the current one lit, the others grey (the meter's after its value)
@@ -324,12 +360,13 @@ pub(super) fn play_choices(app: &App, f: Field) -> Option<(usize, usize)> {
         Field::Listen => (3, Audition::ALL.iter().position(|a| *a == app.listen)?),
         Field::Advance => (3, Advance::ALL.iter().position(|a| *a == app.advance)?),
         Field::Follow => (1, 0),
+        Field::Ring => (crate::app::RING.len(), app.ring),
         _ => return None,
     })
 }
 
 pub(super) fn play_title(f: Field) -> &'static str {
-    match f { Field::Mode => "PLAY FROM", Field::Meter => "METER", Field::Listen => "ENTER PLAYS", Field::Advance => "THEN THE CURSOR", _ => "FOLLOW" }
+    match f { Field::Mode => "PLAY FROM", Field::Meter => "METER", Field::Listen => "ENTER PLAYS", Field::Advance => "THEN THE CURSOR", Field::Ring => "PLAY MODE'S NOTES", _ => "FOLLOW" }
 }
 
 /// A PLAY field's choice i: its name and what it does (the popup's lines).
@@ -344,6 +381,7 @@ pub(super) fn play_choice(f: Field, i: usize) -> (&'static str, &'static str) {
             ("all sounding", "the note and what still sounds")][i],
         Field::Advance => [("stay", "the cursor stays"), ("next note", "to the next note in any column"),
             ("next in column", "to this column's next note")][i],
+        Field::Ring => (crate::app::RING[i].1, if i == 0 { "they ring on, as written" } else { "after you let go" }),
         _ => ("follow", "the view goes along with playback"),
     }
 }

@@ -14,6 +14,8 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' noteline-standalone/Cargo.toml)
 PROFILE=${PROFILE:-noteline}
 IDENTITY=${IDENTITY:-}
 DIST=dist
+# what SETUP shows as the app's page: the release's, not a commit of the repository it is built in (build.rs)
+export NOTELINE_RELEASE_PAGE="https://github.com/gn5/noteline/releases/tag/v$VERSION"
 rm -rf "$DIST" && mkdir -p "$DIST" target/universal
 
 # both chips, one binary each (lipo)
@@ -68,4 +70,3 @@ if [ -n "$IDENTITY" ]; then
 fi
 ( cd "$DIST" && shasum -a 256 *.zip > SHA256SUMS )
 ls -l "$DIST"
-echo "Upload: gh release create v$VERSION $DIST/* --title \"Noteline $VERSION\" --notes-file CHANGELOG.md  (in the public repo)"

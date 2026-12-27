@@ -265,7 +265,7 @@ pub fn export_midi(song: &Song) -> Vec<u8> {
     s.loop_range = None;
     let t0 = 1.0;
     // the song once, from the start, its tempo column playing; the end is a position (a tempo column moves its time)
-    let end_x = s.route_len() as f64 * time_of(s.bar_end());
+    let end_x = time_of(s.route_tk());
     let mut p = Player::default();
     p.until_x = Some(end_x);                                // once: nothing of a bar past the end
     p.keep_segs = true;                                     // every event's time goes back to its position below
@@ -296,7 +296,7 @@ pub fn export_midi(song: &Song) -> Vec<u8> {
     let mut trk = vec![];
     // the tempo at the start, then each change (a tempo column's holds and ramps) as a tempo event, merged by tick
     let tempo = |bpm: f64| { let us = (60_000_000.0 / bpm.max(1.0)).round() as u32; [0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8] };
-    let mut tempos: Vec<(u32, f64)> = vec![];
+    let mut tempos: Vec<(u32, f64)> = vec![];      // (a bpm < 0: a new meter there, -beats)
     for (x, bpm) in p.tempo_changes() {
         if x >= end_x - 1e-6 { break; }
         let tick = (x.max(0.0) * 120.0).round() as u32;
@@ -306,7 +306,18 @@ pub fn export_midi(song: &Song) -> Vec<u8> {
     }
     if tempos.first().is_none_or(|f| f.0 > 0) { tempos.insert(0, (0, s.tempo_entering(0).bpm)); }
     trk.push(0x00); trk.extend(tempo(tempos[0].1));                                    // the tempo first
-    trk.extend([0x00, 0xFF, 0x58, 0x04, song.beats_per_bar as u8, 0x02, 0x18, 0x08]);     // 4/4 or 3/4
+    // the meter at the start (4/4, 3/4 …), then each bar whose meter is another (2026-12-18, a meter per bar)
+    let played = s.played();
+    let first = played.first().map_or(s.beats_per_bar, |b| s.slot_beats(*b));
+    trk.extend([0x00, 0xFF, 0x58, 0x04, first as u8, 0x02, 0x18, 0x08]);
+    let (mut x, mut was) = (0, first);
+    for b in played {
+        let n = s.slot_beats(b);
+        if n != was { tempos.push(((time_of(x) * 120.0).round() as u32, -(n as f64))); was = n; }
+        x += s.slot_end(b);
+    }
+    tempos[1..].sort_by_key(|t| t.0);
+    let tempo = |v: f64| -> Vec<u8> { if v < 0.0 { vec![0xFF, 0x58, 0x04, (-v) as u8, 0x02, 0x18, 0x08] } else { tempo(v).to_vec() } };
     let mut last = 0u32;
     let mut ti = tempos[1..].iter().peekable();
     for e in &evs {

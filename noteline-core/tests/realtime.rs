@@ -180,11 +180,14 @@ fn a_key_costs_the_same_in_a_long_song() {
 fn a_rigs_messages_allocate_nothing_once_made() {
     use noteline_core::rig::{Rig, RigIn};
     let rig = Rig { transpose: -12, main: true, ..Rig::default() };
+    let waits = Rig { wait: 8.0, step_wait: 4.0, move_wait: 25.0, ..rig.clone() };
     let e = RigIn::new(&rig);
     let mut out = Vec::with_capacity(2048);
     let n = allocs(|| for i in 0..2000u32 {
         for m in [[0x90, 40 + (i % 40) as u8, 90], [0xB0, 2, (i % 128) as u8], [0x80, 40 + (i % 40) as u8, 0]] { e.heard(&m); e.play(m); }
         if i % 8 == 0 { e.follow(&rig); out.clear(); assert!(e.take(&mut out)); let _ = e.gains(); }
+        // (leaps waiting, by the block)
+        if i % 8 == 4 { e.follow(&waits); out.clear(); assert!(e.take_block(&mut out, 128, 48000.0)); }
     });
     assert_eq!(n, 0);
 }

@@ -28,6 +28,13 @@ struct Later { wait: u32, note: u8, vel: f32, dm: f32, tm: f32, click: f32 }
 /// The kinds CHOKE cuts short: ride, china, crash.
 const CYMBALS: [usize; 3] = [6, 9, 11];
 
+/// How long a hit struck over (the same drum again before it died away, a closed hat over an open one) takes to fade out under the new
+/// one, in seconds: cut dead it clicked (2026-12-27).
+const OVER: f32 = 0.004;
+/// The last part of a hit's life, over which it goes to nothing: its envelope is still at 1-2 % there (a driven kick's much
+/// louder), and stopping it was a tick a second after the drum.
+const TAIL: f32 = 0.25;
+
 const METAL: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
 
 fn metal(ph: &mut [f32; 6], mult: f32, sr: f32) -> f32 {
@@ -57,6 +64,8 @@ pub struct Kit {
     /// the drums' settings (the SOUNDS page)
     pub(crate) set: KitSet,
     hits: [Hit; 24],
+    /// hits struck over, fading out (`OVER`)
+    over: [Hit; 6],
     later: [Later; 8],
     clock: u64,
     /// the kit's delay, fed by each kind's DELAY send
@@ -65,7 +74,7 @@ pub struct Kit {
 
 impl Kit {
     pub fn new(sr: f32) -> Kit {
-        Kit { sr, set: crate::params::kit_from(&crate::params::values("drums", 0, &|_| None)), hits: [Hit::default(); 24], later: [Later::default(); 8], clock: 0, echo: Delay::new(sr) }
+        Kit { sr, set: crate::params::kit_from(&crate::params::values("drums", 0, &|_| None)), hits: [Hit::default(); 24], over: [Hit::default(); 6], later: [Later::default(); 8], clock: 0, echo: Delay::new(sr) }
     }
     /// Silent, at the default settings, its delay empty (its buffer kept).
     /// The newest sounding hit of `kind` (`DRUM_KINDS`): seconds since it, its velocity (the SOUNDS page's drawings).
@@ -77,6 +86,7 @@ impl Kit {
     pub fn reset(&mut self) {
         self.set = crate::params::kit_from(&crate::params::values("drums", 0, &|_| None));
         self.hits = [Hit::default(); 24];
+        self.over = [Hit::default(); 6];
         self.later = [Later::default(); 8];
         self.clock = 0;
         self.echo.clear();
@@ -142,11 +152,16 @@ impl Kit {
         }
         // the kick's beater click on top of the hit
         let click = if kind == 0 { click + self.set.kick_click * 0.6 } else { click };
+        if self.hits[i].on {
+            // a free place, else the one furthest into its fade
+            let o = self.over.iter().position(|h| !h.on).unwrap_or_else(|| self.over.iter().enumerate().min_by(|a, b| a.1.cg.total_cmp(&b.1.cg)).map_or(0, |(o, _)| o));
+            self.over[o] = self.hits[i];
+        }
         let h = &mut self.hits[i];
         *h = Hit { on: true, kind, var, t: 0.0, vel, p: [0.0; 3], ph: h.ph, bq, age: self.clock, dm, tm, click, choked: false, cg: 1.0 };
     }
-    pub fn silence(&mut self) { for h in self.hits.iter_mut() { h.on = false; } self.later = [Later::default(); 8]; }
-    pub fn active(&self) -> bool { self.hits.iter().any(|h| h.on) || self.later.iter().any(|l| l.vel > 0.0) }
+    pub fn silence(&mut self) { for h in self.hits.iter_mut().chain(&mut self.over) { h.on = false; } self.later = [Later::default(); 8]; }
+    pub fn active(&self) -> bool { self.hits.iter().chain(&self.over).any(|h| h.on) || self.later.iter().any(|l| l.vel > 0.0) }
 
     /// One sample: (left, right, reverb send); `beat` = a beat in seconds (the delay's time).
     pub fn tick(&mut self, nz: &mut Noise, beat: f32) -> (f32, f32, f32) {
@@ -157,7 +172,8 @@ impl Kit {
         }
         let (sr, ks) = (self.sr, self.set);
         let (mut l, mut r, mut send, mut echo) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for h in self.hits.iter_mut() {
+        let n = self.hits.len();
+        for (i, h) in self.hits.iter_mut().chain(&mut self.over).enumerate() {
             if !h.on { continue; }
             let (s, life) = voice(h, &ks, nz, sr);
             // an articulation's click (a rim, a harder stick)
@@ -166,7 +182,8 @@ impl Kit {
             let d = ks.drive[h.kind];
             let s = if d > 0.0 { sat(s * (1.0 + 14.0 * d)) * (1.0 - 0.45 * d) } else { s };
             if h.choked { h.cg *= (-1.0 / (0.012 * sr)).exp(); if h.cg < 1e-4 { h.on = false; } }
-            let s = s * h.vel * ks.level[h.kind] * h.cg;
+            if i >= n { h.cg -= 1.0 / (OVER * sr); if h.cg <= 0.0 { h.on = false; continue; } }
+            let s = s * h.vel * ks.level[h.kind] * h.cg * ((life - h.t) / (TAIL * life)).clamp(0.0, 1.0).powi(2);
             echo += s * ks.delay[h.kind];
             let (a, b) = pan_gains(PAN[h.kind]);
             l += s * a; r += s * b; send += s * SEND[h.kind];
@@ -363,5 +380,41 @@ mod tests {
         k.hit(47, 1.0, &mut nz, &crate::presets::PLAIN);                     // crash
         k.hit(59, 1.0, &mut nz, &crate::presets::PLAIN);                     // splash
         assert_eq!(k.hits.iter().filter(|h| h.on && h.kind == 11).count(), 2);
+    }
+
+    /// A drum's end and a drum struck over (2026-12-27: the kick ticked 1.2 s after each hit, and again when struck while it rang).
+    #[test]
+    fn no_hit_is_cut_dead_at_its_end_or_by_the_next() {
+        let sr = 48000.0;
+        let run = |k: &mut Kit, n: usize| -> Vec<f32> { let mut nz = Noise(0); (0..n).map(|_| k.tick(&mut nz, 0.5).0).collect() };   // (0 stays 0: "noise" is always -1, every run the same)
+        let step = |x: &[f32]| x.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        for (note, drive) in [(24, 0.0), (36, 0.0), (36, 0.8), (48, 0.0), (60, 0.0), (28, 0.0), (40, 0.0), (52, 0.0), (41, 0.0), (38, 0.0)] {
+            let kit = || { let mut k = Kit::new(sr); k.set.drive = [drive; 12]; k };
+            let mut nz = Noise(0);
+            // its end: the last 2 ms are next to nothing
+            let mut k = kit();
+            k.hit(note, 1.0, &mut nz, &crate::presets::PLAIN);
+            let x = run(&mut k, 48000 * 6);
+            let end = x.iter().rposition(|v| *v != 0.0).unwrap();
+            assert!(!k.active() && end > 2000);
+            let last = x[end - 96..=end].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(last < 3e-4, "{} drive {drive} ends at {last}", hit_name(note));
+            // struck again while it rings: what the first adds goes down smoothly
+            for at in [1000usize, 1777, 4321, 9000] {
+                let mut k = kit();
+                k.hit(note, 1.0, &mut nz, &crate::presets::PLAIN);
+                let before = run(&mut k, at);
+                k.hit(note, 1.0, &mut nz, &crate::presets::PLAIN);
+                let both = run(&mut k, 1000);
+                let mut k = kit();
+                k.hit(note, 1.0, &mut nz, &crate::presets::PLAIN);
+                let alone = run(&mut k, 1000);
+                let mut first = before[at - 1000..].to_vec();              // (a turn of the lowest kick)
+                first.extend(both.iter().zip(&alone).map(|(a, b)| a - b));
+                let (s, own) = (step(&first[995..]), step(&first[..1000]));
+                assert!(s < own + 0.01, "{} drive {drive} struck again after {at}: a step of {s}, its own {own}", hit_name(note));
+                assert!(first[1200..].iter().all(|v| v.abs() < 1e-5), "gone after 4 ms");
+            }
+        }
     }
 }

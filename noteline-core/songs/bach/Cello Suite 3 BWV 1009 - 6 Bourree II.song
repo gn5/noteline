@@ -1,0 +1,304 @@
+tracker 1
+tk 63000
+bpm 100
+meter 4 2
+shown 2
+score treble a a
+loop -
+seq 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 2 21 22 23 24 25
+mark 1 |:
+mark 8 :|2 e1
+mark 9 e2
+mark 10 |:
+mark 25 :|2 e1
+mark 26 e2
+track 0 0 0 sound synth vel 40 len 25
+track 0 0 0 sound synth vel 40 len 25
+set 0 synth.preset 47
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 12 69 40 12.5 0
+note 14 71 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 72 40 25 0
+note 4 71 40 12.5 0
+note 6 69 40 12.5 0
+note 8 68 40 25 0
+note 12 69 40 25 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 71 40 12.5 0
+note 2 69 40 12.5 0
+note 4 68 40 12.5 0
+note 6 66 40 12.5 0
+note 8 64 40 12.5 0
+note 10 62 40 12.5 0
+note 12 60 40 12.5 0
+note 14 59 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 60 40 12.5 0
+note 2 64 40 12.5 0
+note 4 62 40 12.5 0
+note 6 60 40 12.5 0
+note 8 59 40 12.5 0
+note 10 62 40 12.5 0
+note 12 60 40 12.5 0
+note 14 59 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 57 40 12.5 0
+note 2 56 40 12.5 0
+note 4 57 40 12.5 0
+note 6 59 40 12.5 0
+note 8 60 40 12.5 0
+note 10 62 40 12.5 0
+note 12 64 40 12.5 0
+note 14 66 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 67 40 25 0
+note 4 65 40 12.5 0
+note 6 64 40 12.5 0
+note 8 62 40 25 0
+note 12 60 40 25 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 59 40 12.5 0
+note 2 60 40 12.5 0
+note 4 62 40 12.5 0
+note 6 64 40 12.5 0
+note 8 65 40 12.5 0
+note 10 67 40 12.5 0
+note 12 69 40 12.5 0
+note 14 71 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 72 40 25 0
+note 4 71 40 12.5 0
+note 6 69 40 12.5 0
+note 8 67 40 12.5 0
+note 10 65 40 12.5 0
+note 12 64 40 12.5 0
+note 14 62 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 60 40 75 0
+note 12 69 40 12.5 0
+note 14 71 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 60 40 75 0
+note 12 60 40 12.5 0
+note 14 62 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 64 40 25 0
+note 4 64 40 12.5 0
+note 6 62 40 12.5 0
+note 8 64 40 25 0
+note 12 66 40 25 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 67 40 12.5 0
+note 2 66 40 12.5 0
+note 4 67 40 12.5 0
+note 6 69 40 12.5 0
+note 8 67 40 12.5 0
+note 10 69 40 12.5 0
+note 12 71 40 12.5 0
+note 14 67 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 64 40 12.5 0
+note 2 67 40 12.5 0
+note 4 66 40 12.5 0
+note 6 67 40 12.5 0
+note 8 69 40 12.5 0
+note 10 67 40 12.5 0
+note 12 66 40 12.5 0
+note 14 64 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 63 40 25 0
+note 4 61 40 12.5 0
+note 6 63 40 12.5 0
+note 8 59 40 25 0
+note 12 71 40 12.5 0
+note 14 69 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 71 40 25 0
+note 4 60 40 12.5 0
+note 6 59 40 12.5 0
+note 8 60 40 25 0
+note 12 64 40 25 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 69 40 12.5 0
+note 2 68 40 12.5 0
+note 4 69 40 12.5 0
+note 6 71 40 12.5 0
+note 8 72 40 25 0
+note 12 71 40 25 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 69 40 12.5 0
+note 2 67 40 12.5 0
+note 4 66 40 12.5 0
+note 6 64 40 12.5 0
+note 8 67 40 12.5 0
+note 10 66 40 12.5 0
+note 12 64 40 12.5 0
+note 14 63 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 64 40 25 0
+note 4 59 40 25 0
+note 8 52 40 25 0
+note 12 64 40 12.5 0
+note 14 65 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 67 40 25 0
+note 4 65 40 12.5 0
+note 6 64 40 12.5 0
+note 8 62 40 12.5 0
+note 10 61 40 12.5 0
+note 12 62 40 12.5 0
+note 14 64 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 67 40 12.5 0
+note 2 65 40 12.5 0
+note 4 64 40 12.5 0
+note 6 62 40 12.5 0
+note 8 71 40 62.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 2 68 40 12.5 0
+note 4 69 40 12.5 0
+note 6 71 40 12.5 0
+note 8 72 40 12.5 0
+note 10 71 40 12.5 0
+note 12 69 40 12.5 0
+note 14 72 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 60 40 12.5 0
+note 2 59 40 12.5 0
+note 4 62 40 12.5 0
+note 6 60 40 12.5 0
+note 8 64 40 12.5 0
+note 10 62 40 12.5 0
+note 12 65 40 12.5 0
+note 14 64 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 52 40 12.5 0
+note 2 54 40 12.5 0
+note 4 56 40 12.5 0
+note 6 57 40 12.5 0
+note 8 59 40 12.5 0
+note 10 60 40 12.5 0
+note 12 62 40 12.5 0
+note 14 59 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 62 40 12.5 0
+note 2 60 40 12.5 0
+note 4 59 40 12.5 0
+note 6 57 40 12.5 0
+note 8 60 40 12.5 0
+note 10 59 40 12.5 0
+note 12 57 40 12.5 0
+note 14 56 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 57 40 75 0
+note 12 60 40 12.5 0
+note 14 62 40 12.5 0
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 45 40 75 0
+pattern
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 57 40 75 0
+voice
+rows 0 2 4 6 8 10 12 14
+note 0 45 40 75 0

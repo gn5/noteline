@@ -185,8 +185,8 @@ fn a_song_is_in_one_session_and_a_session_has_many() {
     u.load("loop"); u.load("metal");
     u.app.go_to(Area::Pattern);
     u.load("piano");
-    // into another session: out of the first
-    u.at(20); u.keys(&[Key::D]);
+    // into another session: out of the first, asked first
+    u.at(20); u.keys(&[Key::D, Key::D]);
     assert!(u.app.sess.msg.contains("moved here from page 1, session 6"), "{}", u.app.sess.msg);
     assert_eq!((names(&u, 5), names(&u, 20)), (vec!["metal".to_string(), "loop".into()], vec!["piano".to_string()]));
     // the session opens on the song it was left in
@@ -204,6 +204,39 @@ fn a_song_is_in_one_session_and_a_session_has_many() {
     // what is on disk is what the page shows, one state a song left
     assert!(Book::load(&u.root).unwrap() == u.app.sess.book);
     assert_eq!(std::fs::read_dir(u.root.join(".sessions")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".state")).count(), 1);
+}
+
+/// The open song leaves its session only when D is pressed again: one D too many on "+" (or on an empty session) takes
+/// nothing away (a Bach prelude went to the scales' session that way, 2026-12-19).
+#[test]
+fn a_song_is_asked_for_before_it_leaves_its_session() {
+    let mut u = User::new("sess_ask_move");
+    u.load("metal"); u.at(8); u.keys(&[Key::D, Key::X]);
+    u.load("piano"); u.at(0); u.keys(&[Key::D]);
+    assert!(u.app.sess.msg.contains("is in this session"), "in none before: not asked ({})", u.app.sess.msg);
+    let disk = |u: &User| { let b = Book::load(&u.root).unwrap(); [0, 8, 9].map(|i| b.slots[i].songs.iter().map(|h| h.name()).collect::<Vec<_>>()) };
+    let before = [vec!["piano".to_string()], vec!["metal".into()], vec![]];
+    // "+" under the other session's song: told where it is, nothing moved
+    u.at(8); u.keys(&[Key::Semicolon, Key::K, Key::D]);
+    assert!(u.app.sess.msg.starts_with("piano is in piano (page 1, session 1)") && u.app.sess.msg.contains("again to move it here"), "{}", u.app.sess.msg);
+    u.shot("279_sessions_move");
+    assert_eq!(disk(&u), before);
+    // going elsewhere takes the question back: an empty session asks afresh
+    u.keys(&[Key::J, Key::K, Key::D]);
+    assert_eq!((u.app.sess.slot, disk(&u)), (9, before.clone()), "{}", u.app.sess.msg);
+    // left there: the song opens from its own session, as before
+    u.keys(&[Key::X]);
+    u.at(8); u.keys(&[Key::D]);
+    u.at(0); u.keys(&[Key::D]);
+    assert_eq!(u.app.files.name(), "piano");
+    // asked twice: it moves; the controller's buttons the same
+    u.at(9); u.keys(&[Key::D, Key::D]);
+    assert!(u.app.sess.msg.contains("moved here from page 1, session 1"), "{}", u.app.sess.msg);
+    assert_eq!(disk(&u), [vec![], vec!["metal".to_string()], vec!["piano".into()]]);
+    u.at(8); u.keys(&[Key::Semicolon, Key::K]); u.pad(&[], &[Button::A]);
+    assert!(u.app.sess.msg.contains("A again to move it here"), "{}", u.app.sess.msg);
+    u.pad(&[], &[Button::A]);
+    assert_eq!(disk(&u), [vec![], vec!["metal".to_string(), "piano".into()], vec![]]);
 }
 
 /// Names (pages and sessions), sessions moved, a song never saved kept under a file of its own; the files page's renames and the

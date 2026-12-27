@@ -123,7 +123,7 @@ pub const PAD_COLUMNS: [&[Sec]; 3] = [
         ("EDIT STEP · SHARE", &[("tap", "on (cyan) · off (grey) · hold:"), ("+ R stick ↑↓", "rows A steps on (turns it on)"),
             ("+ R stick ← →", "off · on, when let go"), ("on", "A let go on a note it changed: down")]),
         ("PLAY MODE · X + Y", &[("X + Y", "on · off (PLAY, green)"), ("A  B", "the column · all, on to the next"), ("MENU", "stop what still rings"),
-            ("X", "again: what A / B just played"), ("Y", "back up to the last A / B · again…")]),
+            ("X", "again: what A / B just played"), ("Y", "back to the last A / B · held: on")]),
     ],
 ];
 
@@ -410,5 +410,17 @@ pub const SOUND_HELP: &[SoundHelp] = &[
         ("rim", &["The stick catches the rim: a crack on top, higher", "and a little shorter."]),
         ("choke", &["Grabbed right after the hit: a cymbal stopped short;", "on a drum, a dead, muffled hit."]),
         ("soft", &["A lighter touch, a hair lower, the same length."]),
+    ] },
+    SoundHelp { sound: "wind", about: &["Leads for a wind controller: breath (CC 2) opens them,", "the thumb plate (CC 11) bends up a little: vibrato."], arts: &[
+        ("legato", &["Slurred: no new attack, the sounding note slides", "over to this one. Overlap the notes for smooth runs."]),
+        ("slide in", &["Starts three semitones under and bends up into the", "note. Good on the first note of a phrase."]),
+        ("fall", &["When the note is let go its pitch drops seven", "semitones as it dies away. Ends a phrase."]),
+        ("vibrato", &["A wide vibrato from the very first moment instead", "of creeping in. For long held notes."]),
+        ("octave", &["Adds the same sound an octave higher: a fatter,", "brighter note that cuts through."]),
+        ("fifth", &["Adds a fifth above: a power-chord lead from a", "single note."]),
+        ("trill", &["Flutters fast between the note and the whole tone", "above it, for as long as it is held."]),
+        ("pinch", &["A squealing harmonic two octaves up, brighter and", "with more vibrato: the shred-guitar squeal."]),
+        ("dive", &["A dive bomb: the pitch sinks two octaves while the", "note is held. Hold it long; pinch it first for more."]),
+        ("whammy", &["The whammy bar shaken: the pitch wobbles fast, half", "a semitone each way, for as long as it is held."]),
     ] },
 ];

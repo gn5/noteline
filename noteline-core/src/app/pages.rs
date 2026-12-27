@@ -405,12 +405,17 @@ impl App {
         if p.key == crate::sound::MULTI_KEY { return self.multi_step(ch, dx, dy); }
         let v = crate::sound::value(&self.song, ch, name, p);
         if self.snd.before.is_none_or(|(c, k, _)| (c, k) != (ch, p.key)) { self.snd.before = Some((ch, p.key, v)); }
-        let v2 = if !p.sub.is_empty() {
-            let at = v.round().max(0.0) as usize;
-            (if dx != 0 { p.sub_jump(at, dx) } else { p.pick_step(at, -dy) }) as f32
-        } else { p.nudge(v, if dx != 0 { dx } else if matches!(p.fmt, crate::sound::Fmt::Pick(_)) { -dy } else { -dy * 10 }) };
+        let v2 = p.arrows(v, dx, dy);
         if p.key == crate::sound::PRESET_KEY { if v2 != v { self.snd_set_preset(ch, name, v2 as usize); } }
-        else { crate::sound::set_value(&mut self.song, ch, name, p, v2); }
+        else {
+            crate::sound::set_value(&mut self.song, ch, name, p, v2);
+            // a delay patch picked while MIX is at 0: heard, as it was made
+            if p.key == "d_mode" && crate::delays::patch(v2 as usize).is_some() {
+                if let Some(m) = self.params_of(ch, name).iter().find(|m| m.key == "d_mix") {
+                    if crate::sound::value(&self.song, ch, name, m) <= 0.0 { crate::sound::set_value(&mut self.song, ch, name, m, m.max); }
+                }
+            }
+        }
     }
 
     /// The SOUNDS page: ↑↓ the instruments, → into its settings (groups side by side, a few lines of

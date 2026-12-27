@@ -2,8 +2,9 @@
 //! are the sounds as designed), and how a set of values becomes a `Tone`, a drum kit's `KitSet` or
 //! the master's settings. The core only sees the lists (`params`); values live in the song.
 
-use crate::{Band, Bbd, Bell, DelaySet, Breath, ChorusSet, Drift, FlangerSet, FormantSet, Osc3, Osc4, Patch, PhaserSet, RotarySet, Route, Spread, Tone, WahSet};
+use crate::{Band, Bbd, Bell, DelaySet, SecondDelay, Breath, ChorusSet, Drift, FlangerSet, FormantSet, Osc3, Osc4, Patch, PhaserSet, RotarySet, Route, Spread, Tone, WahSet, WindSet};
 use crate::wavetable::{WaveCtl, NAMES as WAVE_PRESETS, PRESETS};
+use noteline_core::delays;
 use noteline_core::sound::{Fmt, SoundParam};
 use crate::steps::{CHORD_NAMES, NAMES as STEP_NAMES, SPEED_NAMES};
 use crate::modlfo::{DESTS, MODES, ROUTES, SHAPES, SPEEDS};
@@ -41,7 +42,7 @@ pub const LFO_BEATS: [f32; 10] = [0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 
 
 #[allow(clippy::too_many_arguments)]
 const fn p(key: &'static str, label: &'static str, group: &'static str, min: f32, max: f32, step: f32, default: f32, fmt: Fmt, note: u8) -> SoundParam {
-    SoundParam { key, label, group, min, max, step, default, fmt, note, log: false, sub: &[], order: &[] }
+    SoundParam { key, label, group, min, max, step, default, fmt, note, log: false, sub: &[], order: &[], about: &[] }
 }
 /// The same on a log scale (frequencies, times).
 const fn lg(x: SoundParam) -> SoundParam { SoundParam { log: true, ..x } }
@@ -52,10 +53,23 @@ const fn lg(x: SoundParam) -> SoundParam { SoundParam { log: true, ..x } }
 /// Then (same day) "string": a plucked string (Karplus–Strong, the macro sound's), PULSE WIDTH where it is picked
 /// (low: near the bridge, bright and thin; 50 %: the middle, hollow), the velocity how hard.
 /// Then (2026-11-25) the instruments (`inst.rs`): violin … hum, a source through a body whose resonances stay put whatever the note.
-pub const WAVES: [&str; 21] = ["saw", "square", "pulse", "triangle", "sine", "nes tri", "noise", "metal", "saw+tri", "pulse+tri", "string",
-    "violin", "cello", "flute", "clarinet", "oboe", "horn", "trumpet", "aah", "ooh", "hum"];
+pub const WAVES: [&str; 27] = ["saw", "square", "pulse", "triangle", "sine", "nes tri", "noise", "metal", "saw+tri", "pulse+tri", "string",
+    "violin", "cello", "flute", "clarinet", "oboe", "horn", "trumpet", "aah", "ooh", "hum",
+    "bowed violin", "bowed viola", "bowed cello", "bowed bass", "reed cone", "reed pipe"];
+/// `WAVES` in kinds, for the wind sound's lists (its popup's tabs): any of them can be blown.
+pub const WAVE_SUBS: [&str; 27] = {
+    let mut s = ["simple"; 27];
+    (s[6], s[7], s[10]) = ("noise", "noise", "noise");               // (the plucked string there too: it dies away under a breath)
+    let mut i = INST0 as usize;
+    while i < 27 { s[i] = if i < PHYS0 as usize { "instrument" } else { "bow reed" }; i += 1; }
+    s
+};
+/// The kinds in this order: simple instrument, bow reed, noise.
+const WAVE_ORDER: [u8; 27] = [0, 1, 2, 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 6, 7, 10];
 /// The first instrument wave (`WAVES`, `inst::NAMES`).
 pub(crate) const INST0: u8 = 11;
+/// The first bowed string or reed (`WAVES`, `phys::NAMES`).
+pub(crate) const PHYS0: u8 = 21;
 /// FORMANT's VOWEL (`wavetable::VOWELS`' order).
 pub const VOWEL_NAMES: [&str; 5] = ["a", "o", "u", "e", "i"];
 /// DRIFT's PHASE: each note's oscillators start where the last left them (fixed) or anywhere (random).
@@ -68,14 +82,46 @@ pub(crate) const STRING: u8 = 10;
 pub const CHOKES: [&str; 2] = ["off", "cymbals"];
 /// The delay's MODE: ping-pong (the repeats bounce left and right), stereo (each side repeats on its own side),
 /// mono (the repeats in the middle).
-pub const DELAY_MODES: [&str; 3] = ["ping-pong", "stereo", "mono"];
+pub const DELAY_MODES: [&str; MODES_N] = mode_names(false);
+/// Their tabs.
+pub const MODE_SUBS: [&str; MODES_N] = mode_names(true);
+const MODES_N: usize = delays::PLAIN + 27;
+/// The second patch's (`delays::SECOND`): none, or a published one; their tabs.
+const SECOND_NAMES: [&str; 28] = second_names(false);
+const SECOND_SUBS: [&str; 28] = second_names(true);
+const fn second_names(subs: bool) -> [&'static str; 28] {
+    let mut out = ["off"; 28];
+    let mut i = 0;
+    while i < 27 { out[1 + i] = if subs { delays::PATCHES[i].sub } else { delays::PATCHES[i].name }; i += 1; }
+    out
+}
+/// The wind sound's own at the end of its list: a second delay patch, after the first or beside it (2026-12-23). The other sounds'
+/// pages are full.
+static SECOND: [SoundParam; 3] = [
+    SoundParam { sub: &SECOND_SUBS, ..p(delays::SECOND, "PATCH", "DELAY 2", 0.0, 27.0, 1.0, 0.0, Fmt::Pick(&SECOND_NAMES), 72) },
+    p("d2_mix", "MIX", "DELAY 2", 0.0, 100.0, 1.0, 100.0, PCT, 72),
+    p("d2_way", "GOES", "DELAY 2", 0.0, 1.0, 1.0, 0.0, Fmt::Pick(&delays::SECOND_WAYS), 72),
+];
+const fn mode_names(subs: bool) -> [&'static str; MODES_N] {
+    let mut out = if subs { ["plain"; MODES_N] } else { ["ping-pong"; MODES_N] };
+    if subs { out[3] = "eight"; out[4] = "eight"; } else { out[1] = "stereo"; out[2] = "mono"; out[3] = "eight lines"; out[4] = "eight chorus"; }
+    let mut i = 0;
+    while i < 27 { out[delays::PLAIN + i] = if subs { delays::PATCHES[i].sub } else { delays::PATCHES[i].name }; i += 1; }
+    out
+}
+/// The kit's: the plain ones.
+pub const KIT_DELAY_MODES: [&str; 3] = ["ping-pong", "stereo", "mono"];
 /// An effect's ON (its first setting; D tapped on it flips it): off bypasses the effect, its settings kept.
 pub const ON_OFF: [&str; 2] = ["off", "on"];
 /// The filter's types.
-pub const FILTERS: [&str; 11] = ["low", "band", "high", "notch", "peak", "low 4", "legacy lp", "legacy hp", "comb +", "comb -", "eq"];
+pub const FILTERS: [&str; 12] = ["low", "band", "high", "notch", "peak", "low 4", "legacy lp", "legacy hp", "comb +", "comb -", "eq", "ladder"];
 
 /// How many settings a tonal sound has.
-pub(crate) const TONAL_N: usize = 182;
+/// The amp's BODY shapes, in `noteline_core::sound::BODIES`' order.
+pub(crate) const BODY_NAMES: [&str; noteline_core::sound::BODIES.len()] = ["off", "dark", "round", "guitar", "light", "open"];
+/// DEST "level": the wind sound's low notes a little louder and its high ones softer (as they are heard, 9 dB lay between).
+const LEVEL_DEST: f32 = crate::modlfo::LEVEL as f32;
+pub(crate) const TONAL_N: usize = 191;
 /// WAH's MODE: band or low pass, opening as the channel plays louder (up) or closing (down).
 pub const WAH_MODES: [&str; 4] = ["band up", "low up", "band down", "low down"];
 /// FM 2's ROUTE: stack (it bends FM's sine: a chain of three, DX-like) or parallel (it bends the oscillators beside FM).
@@ -142,6 +188,12 @@ struct T {
     ch_mix: f32, ch_rate: f32, ch_depth: f32,
     d_mix: f32, d_fb: f32, d_time: f32,
     reverb: f32, comp: f32, glide: f32,
+    /// WIND: breath on the level and into the amp (dB), on the filter (octaves); the plate's vibrato (cents)
+    wi_level: f32, wi_drive: f32, wi_cut: f32, wi_vib: f32,
+    /// how much a slurred note is marked (%); how far the echoes step back while notes follow each other (%)
+    wi_edge: f32, d_duck: f32,
+    /// MOD 2's KEY
+    key_dest: f32, key_depth: f32,
 }
 
 /// The defaults every sound starts from; each sound changes what it needs.
@@ -153,6 +205,7 @@ const BASE: T = T {
     fm: 0.0, fm_ratio: 2.0, fm_env: 0.0, fm_decay: 300.0, mono: 0.0, crush: 0.0, lfo_sync: 0.0, trem: 0.0,
     ring: 0.0, base: 20.0, bw: 10.0, key: 0.0, table: 0.0, speed: 0.0, chord: 0.0, nes: 0.0, d_mode: 0.0, double: 0.0, gate: 0.0, drive: 2.0, tight: 80.0, mids: 0.0, presence: 0.0, cabinet: 8000.0,
     ch_mix: 0.0, ch_rate: 0.8, ch_depth: 40.0, d_mix: 0.0, d_fb: 30.0, d_time: 2.0, reverb: 0.0, comp: 0.0, glide: 0.0,
+    wi_level: 0.0, wi_drive: 0.0, wi_cut: 0.0, wi_vib: 0.0, wi_edge: 0.0, d_duck: 0.0, key_dest: 0.0, key_depth: 0.0,
 };
 
 /// Every tonal sound's settings, `n` the note ENTER plays, in twelve groups of at most five (the SOUNDS page has room
@@ -173,12 +226,12 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("glide", "GLIDE", "VOICE", 0.0, 1000.0, 5.0, d.glide, MS, n),
         p("unison", "UNISON", "VOICE", 1.0, 7.0, 1.0, d.unison, Fmt::Num(0, "×"), n),
         p("crush", "CRUSH", "VOICE", 0.0, 100.0, 1.0, d.crush, PCT, n),
-        p("wave", "WAVE", "OSC", 0.0, 20.0, 1.0, d.wave, Fmt::Pick(&WAVES), n),
+        p("wave", "WAVE", "OSC", 0.0, 26.0, 1.0, d.wave, Fmt::Pick(&WAVES), n),
         p("pw", "PULSE WIDTH", "OSC", 5.0, 95.0, 1.0, d.pw, PCT, n),
         p("detune", "DETUNE", "OSC", 0.0, 50.0, 0.5, d.detune, CENTS, n),
         p("width", "WIDTH", "OSC", 0.0, 100.0, 5.0, d.width, PCT, n),
         p("double", "DOUBLE", "OSC", 0.0, 100.0, 5.0, d.double, PCT, n),
-        p("o3_wave", "WAVE", "OSC 3", 0.0, 20.0, 1.0, d.o3_wave, Fmt::Pick(&WAVES), n),
+        p("o3_wave", "WAVE", "OSC 3", 0.0, 26.0, 1.0, d.o3_wave, Fmt::Pick(&WAVES), n),
         p("square", "LEVEL", "OSC 3", 0.0, 100.0, 5.0, d.o3_level, PCT, n),
         p("sq_oct", "OCTAVE", "OSC 3", -2.0, 1.0, 1.0, d.o3_oct, Fmt::Num(0, ""), n),
         p("noise", "NOISE", "OSC 3", 0.0, 100.0, 1.0, d.noise, PCT, n),
@@ -187,7 +240,7 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("sync_env", "SYNC ENV", "PITCH", 0.0, 36.0, 0.5, d.sync_env, ST, n),
         p("p_env", "ENV", "PITCH", -24.0, 24.0, 0.5, d.p_env, ST, n),
         lg(p("p_decay", "ENV TIME", "PITCH", 2.0, 1000.0, 1.0, d.p_decay, MS, n)),
-        p("ftype", "TYPE", "FILTER", 0.0, 10.0, 1.0, d.ftype, Fmt::Pick(&FILTERS), n),
+        p("ftype", "TYPE", "FILTER", 0.0, 11.0, 1.0, d.ftype, Fmt::Pick(&FILTERS), n),
         lg(p("cutoff", "CUTOFF", "FILTER", 40.0, 12000.0, 10.0, d.cutoff, HZ, n)),
         p("reso", "RESONANCE", "FILTER", 0.0, 95.0, 1.0, d.reso, PCT, n),
         p("env", "ENV AMOUNT", "FILTER", 0.0, 10000.0, 50.0, d.env, HZ, n),
@@ -203,6 +256,8 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("sustain", "SUSTAIN", "ENVELOPE", 0.0, 100.0, 1.0, d.sustain, PCT, n),
         lg(p("release", "RELEASE", "ENVELOPE", 5.0, 4000.0, 5.0, d.release, MS, n)),
         p("tremolo", "TREMOLO", "ENVELOPE", 0.0, 100.0, 1.0, d.trem, PCT, n),
+        // a note slid to (legato, MONO) starts a little brighter and louder, as a finger or a tongue would mark it (2026-12-23)
+        p("wi_edge", "SLUR EDGE", "ENVELOPE", 0.0, 100.0, 5.0, d.wi_edge, PCT, n),
         p("lfo_sync", "TEMPO", "VIBRATO", 0.0, 9.0, 1.0, d.lfo_sync, Fmt::Pick(&LFO_NAMES), n),
         p("vib_rate", "RATE", "VIBRATO", 0.5, 10.0, 0.1, d.vib_rate, Fmt::Num(1, "Hz"), n),
         p("vibrato", "DEPTH", "VIBRATO", 0.0, 100.0, 1.0, d.vibrato, CENTS, n),
@@ -218,11 +273,15 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("speed", "SPEED", "STEPS", 0.0, (SPEED_NAMES.len() - 1) as f32, 1.0, d.speed, Fmt::Pick(&SPEED_NAMES), n),
         p("chord", "CHORD", "STEPS", 0.0, (CHORD_NAMES.len() - 1) as f32, 1.0, d.chord, Fmt::Pick(&CHORD_NAMES), n),
         p("nes", "NES", "STEPS", 0.0, 1.0, 1.0, d.nes, Fmt::Pick(&ON_OFF), n),
+        // PARA beside CHORD and SPACING (the filter's left and right halves apart) in MIX since 2026-12-23: WIND took their group's place
+        p("para", "PARA", "STEPS", 0.0, 1.0, 1.0, 0.0, Fmt::Pick(&ON_OFF), n),
         p("drive", "DRIVE", "AMP", 1.0, 80.0, 0.5, d.drive, Fmt::Num(1, ""), n),
         lg(p("tight", "TIGHT", "AMP", 20.0, 600.0, 5.0, d.tight, HZ, n)),
         p("mids", "MIDS", "AMP", -12.0, 12.0, 0.5, d.mids, DB, n),
         p("presence", "PRESENCE", "AMP", -12.0, 12.0, 0.5, d.presence, DB, n),
         lg(p("cabinet", "CABINET", "AMP", 1000.0, 16000.0, 100.0, d.cabinet, HZ, n)),
+        // after the drive: a guitar's body and its speaker's, the same whatever note is played (`sound::BODIES`)
+        p("body", "BODY", "AMP", 0.0, (BODY_NAMES.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&BODY_NAMES), n),
         p("ch_on", "ON", "CHORUS", 0.0, 1.0, 1.0, 1.0, Fmt::Pick(&ON_OFF), n),
         p("ch_mix", "MIX", "CHORUS", 0.0, 100.0, 1.0, d.ch_mix, PCT, n),
         p("ch_rate", "RATE", "CHORUS", 0.1, 5.0, 0.1, d.ch_rate, Fmt::Num(1, "Hz"), n),
@@ -232,15 +291,18 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("d_fb", "FEEDBACK", "DELAY", 0.0, 105.0, 1.0, d.d_fb, PCT, n),
         delay_pick(p("d_time", "TIME", "DELAY", 0.0, 15.0, 1.0, d.d_time, Fmt::Pick(&DELAY_NAMES), n)),
         lg(p("d_ms", "FREE", "DELAY", 1.0, 2000.0, 1.0, 250.0, MS, n)),
-        p("d_mode", "MODE", "DELAY", 0.0, 2.0, 1.0, d.d_mode, Fmt::Pick(&DELAY_MODES), n),
+        SoundParam { sub: &MODE_SUBS, ..p("d_mode", "MODE", "DELAY", 0.0, (MODES_N - 1) as f32, 1.0, d.d_mode, Fmt::Pick(&DELAY_MODES), n) },
         // the BBD (2026-11-25, the Matriarch's delay as a bucket-brigade chip) beside the delay it colours (2026-11-27)
         p("bbd_tone", "TONE", "BBD", 0.0, 100.0, 1.0, 100.0, PCT, n),
         p("bbd_spread", "SPREAD", "BBD", 0.0, 100.0, 1.0, 0.0, PCT, n),
         p("bbd_wow", "WOW", "BBD", 0.0, 100.0, 1.0, 0.0, PCT, n),
         p("bbd_drive", "DRIVE", "BBD", 0.0, 100.0, 1.0, 0.0, PCT, n),
+        // the echoes softer while notes follow each other, back on a held one and after the last (2026-12-23)
+        p("d_duck", "STEP BACK", "BBD", 0.0, 100.0, 5.0, d.d_duck, PCT, n),
 
         p("volume", "VOLUME", "MIX", -30.0, 12.0, 0.5, 0.0, DB, n),
         p("pan", "PAN", "MIX", -100.0, 100.0, 5.0, 0.0, Fmt::Pan, n),
+        p("f_space", "F SPACING", "MIX", -4.0, 4.0, 0.25, 0.0, Fmt::Num(2, "oct"), n),
         p("reverb", "REVERB", "MIX", 0.0, 100.0, 1.0, d.reverb, PCT, n),
         p("comp", "COMPRESS", "MIX", 0.0, 100.0, 1.0, d.comp, PCT, n),
         p("gate", "GATE", "MIX", 0.0, 100.0, 1.0, d.gate, PCT, n),
@@ -282,8 +344,13 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("o4_wave", "WAVE", "OSC 4", 0.0, 4.0, 1.0, 0.0, Fmt::Pick(&OSC4_WAVES), n),
         p("o4_st", "INTERVAL", "OSC 4", -24.0, 24.0, 1.0, 7.0, ST, n),
         p("o4_fine", "FINE", "OSC 4", -50.0, 50.0, 0.5, 0.0, CENTS, n),
-        p("para", "PARA", "PARA", 0.0, 1.0, 1.0, 0.0, Fmt::Pick(&ON_OFF), n),
-        p("f_space", "SPACING", "PARA", -4.0, 4.0, 0.25, 0.0, Fmt::Num(2, "oct"), n),
+        // 2026-12-23, a wind controller's: how its breath (CC 2) opens the sound: LEVEL after the amp, DRIVE into it (dB from no
+        // breath to all of it), FILTER (octaves up from CUTOFF); any other setting in MOD, beside the velocity's; VIBRATO: the plate under the thumb (CC 11)
+        // pushes the pitch up, never down
+        p("wi_level", "LEVEL", "WIND", 0.0, 48.0, 1.0, d.wi_level, Fmt::Num(0, "dB"), n),
+        p("wi_drive", "DRIVE", "WIND", 0.0, 48.0, 1.0, d.wi_drive, Fmt::Num(0, "dB"), n),
+        p("wi_cut", "FILTER", "WIND", 0.0, 6.0, 0.1, d.wi_cut, Fmt::Num(1, "oct"), n),
+        p("wi_vib", "VIBRATO", "WIND", 0.0, 100.0, 1.0, d.wi_vib, Fmt::Num(0, "ct"), n),
         // then (same day) warm, vocal and orchestral: the BBD's DRIVE (its repeats saturating, so FEEDBACK past 100 % sings
         // rather than runs away), FORMANT (a vowel's resonances on the channel), DRIFT (each voice and copy wandering a little, as
         // analog and as players do) and BREATH (filtered noise on its own envelope: a flute's air, a bow, a singer's breath)
@@ -316,11 +383,13 @@ const fn tonal(d: T, n: u8) -> [SoundParam; TONAL_N] {
         p("vel_depth", "VEL DEPTH", "MOD", -100.0, 100.0, 1.0, 0.0, PCT, n),
         p("at_dest", "AT DEST", "MOD", 0.0, (DESTS.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&DESTS), n),
         p("at_depth", "AT DEPTH", "MOD", -100.0, 100.0, 1.0, 0.0, PCT, n),
+        p("wi_dest", "BREATH DEST", "MOD", 0.0, (DESTS.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&DESTS), n),
+        p("wi_depth", "BREATH DEPTH", "MOD", -100.0, 100.0, 1.0, 0.0, PCT, n),
     ];
     // the note (KEY: middle C 0, four octaves up or down the whole way), a new random value at each note (RND), CC 1 (WHEEL)
     let mod2 = [
-        p("key_dest", "KEY DEST", "MOD 2", 0.0, (DESTS.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&DESTS), n),
-        p("key_depth", "KEY DEPTH", "MOD 2", -100.0, 100.0, 1.0, 0.0, PCT, n),
+        p("key_dest", "KEY DEST", "MOD 2", 0.0, (DESTS.len() - 1) as f32, 1.0, d.key_dest, Fmt::Pick(&DESTS), n),
+        p("key_depth", "KEY DEPTH", "MOD 2", -100.0, 100.0, 1.0, d.key_depth, PCT, n),
         p("rnd_dest", "RND DEST", "MOD 2", 0.0, (DESTS.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&DESTS), n),
         p("rnd_depth", "RND DEPTH", "MOD 2", -100.0, 100.0, 1.0, 0.0, PCT, n),
         p("mw_dest", "WHEEL DEST", "MOD 2", 0.0, (DESTS.len() - 1) as f32, 1.0, 0.0, Fmt::Pick(&DESTS), n),
@@ -371,6 +440,11 @@ static CHIP: [SoundParam; TONAL_N] = tonal(T { wave: 2.0, pw: 25.0, unison: 1.0,
 static KEYS: [SoundParam; TONAL_N] = tonal(T { wave: 2.0, pw: 18.0, detune: 3.0, width: 40.0, o3_wave: 0.0, o3_level: 35.0, o3_oct: 1.0, cutoff: 1500.0, reso: 5.0, env: 7000.0, fdecay: 260.0,
     attack: 0.0, decay: 1400.0, sustain: 0.0, release: 260.0, drive: 1.0, tight: 60.0, cabinet: 14000.0, reverb: 22.0, ..BASE }, 60);
 
+// a wind controller's (2026-12-23): one saw into a Moog-like ladder that the breath opens from dull to bright, a soft amp, then the
+// breath's level; one voice, the plate's vibrato upward. The first preset, so all its values are here
+static WIND: [SoundParam; TONAL_N] = tonal(T { unison: 1.0, mono: 1.0, ftype: 11.0, cutoff: 630.0, reso: 0.0, env: 0.0, attack: 4.0, sustain: 100.0, release: 30.0,
+    drive: 3.0, tight: 20.0, presence: 1.5, cabinet: 16000.0, key: 40.0, wi_level: 23.0, wi_cut: 4.4, wi_vib: 15.0, wi_edge: 35.0, d_duck: 70.0, key_dest: LEVEL_DEST, key_depth: -35.0, ..BASE }, 72);
+
 // the multi sound (2026-11-28): a multisample (Elektron's Tonverk format, `multi`) in place of the oscillators, then the
 // tonal sounds' filters, envelopes, modulation and effects; clean and open by default (no amp colour, the filter open)
 static MULTI_TONAL: [SoundParam; TONAL_N] = tonal(T { cutoff: 12000.0, reso: 0.0, env: 0.0, attack: 0.0, decay: 300.0, sustain: 100.0, release: 300.0,
@@ -409,8 +483,11 @@ fn multi_list() -> &'static [SoundParam] {
     L.get_or_init(|| {
         // (CROSSFADE up with the sample's own groups)
         let xf = |q: &SoundParam| q.group == "CROSSFADE";
-        let v: Vec<SoundParam> = SAMPLE.iter().chain(MULTI_TONAL.iter().filter(|q| xf(q)))
+        let para = |q: &SoundParam| q.key == "para";                 // (in STEPS, which has nothing else for a sample: into VOICE)
+        let mut v: Vec<SoundParam> = SAMPLE.iter().chain(MULTI_TONAL.iter().filter(|q| xf(q)))
             .chain(MULTI_TONAL.iter().filter(|q| !xf(q) && !MULTI_DROPS.contains(&q.group))).copied().collect();
+        let at = v.iter().rposition(|q| q.group == "VOICE").map_or(v.len(), |i| i + 1);
+        v.splice(at..at, MULTI_TONAL.iter().filter(|q| para(q)).map(|q| SoundParam { group: "VOICE", ..*q }));
         Box::leak(v.into_boxed_slice())
     })
 }
@@ -538,7 +615,7 @@ const DRUMS_OWN: [SoundParam; 75] = [
     delay_pick(p("d_time", "D TIME", "KIT", 0.0, 15.0, 1.0, 2.0, Fmt::Pick(&DELAY_NAMES), 36)),
     lg(p("d_ms", "D FREE", "KIT", 1.0, 2000.0, 1.0, 250.0, MS, 36)),
     p("d_fb", "D FDBK", "KIT", 0.0, 90.0, 1.0, 35.0, PCT, 36),
-    p("d_mode", "D MODE", "KIT", 0.0, 2.0, 1.0, 0.0, Fmt::Pick(&DELAY_MODES), 36),
+    p("d_mode", "D MODE", "KIT", 0.0, 2.0, 1.0, 0.0, Fmt::Pick(&KIT_DELAY_MODES), 36),
     p("crush", "CRUSH", "KIT", 0.0, 100.0, 1.0, 0.0, PCT, 36),
     p("choke", "CHOKE", "KIT", 0.0, 1.0, 1.0, 0.0, Fmt::Pick(&CHOKES), 36),
     p("volume", "VOLUME", "MIX", -30.0, 12.0, 0.5, 0.0, DB, 38),
@@ -588,12 +665,12 @@ static MASTER: [SoundParam; 20] = [
 fn base(sound: &str) -> &'static [SoundParam] {
     match sound {
         "lead" => &LEAD, "guitar" => &GUITAR, "bass" => &BASS, "clean" => &CLEAN, "fretless" => &FRETLESS, "synth" => &SYNTH, "macro" => &MACRO, "wave" => &WAVE,
-        "chip" => &CHIP, "keys" => &KEYS, "drums" => &DRUMS, "master" => &MASTER, "multi" => multi_list(), _ => &[],
+        "chip" => &CHIP, "keys" => &KEYS, "wind" => &WIND, "drums" => &DRUMS, "master" => &MASTER, "multi" => multi_list(), _ => &[],
     }
 }
 
 /// The sounds that have presets, in the song's order.
-pub(crate) const SOUND_NAMES: [&str; 12] = ["lead", "guitar", "bass", "drums", "clean", "fretless", "synth", "macro", "wave", "chip", "keys", "multi"];
+pub(crate) const SOUND_NAMES: [&str; 13] = ["lead", "guitar", "bass", "drums", "clean", "fretless", "synth", "macro", "wave", "chip", "keys", "multi", "wind"];
 
 /// A sound's name and its lists, one per preset.
 type Lists = (&'static str, Vec<&'static [SoundParam]>);
@@ -614,11 +691,13 @@ fn lists() -> &'static [Lists] {
         let sub: &'static [&'static str] = if crate::presets::groups(s).is_empty() { &[] } else {
             Box::leak(defs.iter().map(|d| crate::presets::sub_of(s, d.name)).collect::<Vec<_>>().into_boxed_slice())
         };
-        let pick = SoundParam { sub, ..p(noteline_core::sound::PRESET_KEY, "PRESET", group, 0.0, (names.len().max(1) - 1) as f32, 1.0, 0.0, Fmt::Pick(names), note) };
+        let about: &'static [&'static str] = if s == "wind" { crate::presets::wind::WIND_ABOUT } else { &[] };
+        let pick = SoundParam { sub, about, ..p(noteline_core::sound::PRESET_KEY, "PRESET", group, 0.0, (names.len().max(1) - 1) as f32, 1.0, 0.0, Fmt::Pick(names), note) };
         let per: Vec<&'static [SoundParam]> = defs.iter().map(|d| {
             let mut v = vec![pick];
-            v.extend(own.iter().map(|q| {
+            v.extend(own.iter().chain(if s == "wind" { &SECOND[..] } else { &[] }).map(|q| {
                 let mut q = *q;
+                if s == "wind" && matches!(q.key, "wave" | "o3_wave") { (q.sub, q.order) = (&WAVE_SUBS, &WAVE_ORDER); }
                 if q.key == "xf_notes" && crate::presets::sub_of(s, d.name).starts_with("pad") { q.default = PAD_NOTES; }
                 if let Some((_, x)) = d.set.iter().find(|(k, _)| *k == q.key) { q.default = x.clamp(q.min, q.max); }
                 q
@@ -644,7 +723,7 @@ pub fn params(sound: &str, preset: usize) -> &'static [SoundParam] {
 pub(crate) fn patch_name(p: Patch) -> &'static str {
     match p {
         Patch::Lead => "lead", Patch::Guitar => "guitar", Patch::Bass => "bass", Patch::Clean => "clean", Patch::Fretless => "fretless",
-        Patch::Synth => "synth", Patch::Macro => "macro", Patch::Wave => "wave", Patch::Chip => "chip", Patch::Keys => "keys", Patch::Multi => "multi",
+        Patch::Synth => "synth", Patch::Macro => "macro", Patch::Wave => "wave", Patch::Chip => "chip", Patch::Keys => "keys", Patch::Multi => "multi", Patch::Wind => "wind",
         Patch::Drums => "drums", Patch::Off => "",
     }
 }
@@ -665,6 +744,13 @@ pub(crate) fn values<'a>(sound: &str, preset: usize, set: &'a dyn Fn(&SoundParam
 
 fn db(x: f32) -> f32 { 10f32.powf(x / 20.0) }
 
+const NO_SECOND: SecondDelay = SecondDelay { patch: 0, mix: 0.0, beside: false };
+fn second_delay(v: &Values) -> SecondDelay {
+    let mix = v.get("d_on") * v.get("d2_mix") / 100.0;
+    if mix <= 0.0 { return NO_SECOND; }
+    SecondDelay { patch: v.get(delays::SECOND) as u8, mix, beside: v.get("d2_way") >= 0.5 }
+}
+
 /// A modulation route's two settings (`<k>_dest`, `<k>_depth` in %).
 fn route(v: &Values, dest: &str, depth: &str) -> Route { Route { dest: v.get(dest) as u8, depth: v.get(depth) / 100.0 } }
 
@@ -675,7 +761,7 @@ pub(crate) fn tone_from(patch: Patch, v: &Values) -> Tone {
     let (gain, scoop_hz, pres_hz) = match patch {
         Patch::Lead => (0.28, 800.0, 3000.0), Patch::Guitar => (0.22, 550.0, 2600.0), Patch::Clean => (0.3, 700.0, 3000.0),
         Patch::Fretless => (0.34, 800.0, 1500.0), Patch::Synth => (0.3, 900.0, 3000.0), Patch::Chip => (0.24, 900.0, 3000.0),
-        Patch::Keys => (0.3, 900.0, 3000.0), _ => (0.3, 900.0, 1800.0),
+        Patch::Keys => (0.3, 900.0, 3000.0), Patch::Wind => (0.3, 800.0, 2500.0), _ => (0.3, 900.0, 1800.0),
     };
     let wave = |k: &str| v.get(k) as u8;
     // the main wave's copies: evenly over -detune..detune and left..right by WIDTH, the level shared out (two: ±detune at
@@ -703,7 +789,7 @@ pub(crate) fn tone_from(patch: Patch, v: &Values) -> Tone {
         vib_hz: v.get("vib_rate"), vib_cents: v.get("vibrato"), vib_human: v.get("vib_human") / 100.0,
         pre_hp: v.get("tight"), drive: v.get("drive"), scoop: Bell { db: v.get("mids"), hz: scoop_hz }, presence: Bell { db: v.get("presence"), hz: pres_hz }, cab_lp: v.get("cabinet"),
         gain: gain * db(v.get("volume")), pan: v.get("pan") / 100.0,
-        delay: DelaySet { mix: v.get("d_on") * v.get("d_mix") / 100.0, fb: v.get("d_fb") / 100.0 }, delay_beats: delay_time(v).0, delay_free: delay_time(v).1,
+        delay: DelaySet { mix: v.get("d_on") * v.get("d_mix") / 100.0, fb: v.get("d_fb") / 100.0, duck: v.get("d_duck") / 100.0 }, delay2: second_delay(v), delay_beats: delay_time(v).0, delay_free: delay_time(v).1,
         send: v.get("reverb") / 100.0,
         model: NO_MODEL, timbre: 0.0, color: 0.0, mov: 0.0, crush: v.get("crush") / 100.0,
         wave: NO_WAVE, wctl: WaveCtl { morph: 0.0, vowel: 0.0, ens: 1.0 },
@@ -734,6 +820,9 @@ pub(crate) fn tone_from(patch: Patch, v: &Values) -> Tone {
             drift: Drift { pitch: v.get("dr_pitch") / 100.0, filter: v.get("dr_filter") / 100.0, speed: v.get("dr_speed") / 100.0, random_phase: v.get("dr_phase") >= 0.5 },
             breath: Breath { level: v.get("br_level") / 100.0, tone: v.get("br_tone"), focus: v.get("br_focus") / 100.0, key: v.get("br_key") / 100.0,
                 attack: v.get("br_attack") / 1000.0, decay: v.get("br_decay") / 1000.0, sustain: v.get("br_sustain") / 100.0 },
+            body: { let (db, hz) = noteline_core::sound::BODIES[(v.get("body") as usize).min(BODY_NAMES.len() - 1)]; Bell { db, hz } },
+            wind: WindSet { level: WindSet::floor(v.get("wi_level")), drive: WindSet::floor(v.get("wi_drive")), cut: v.get("wi_cut"), vib: v.get("wi_vib") / 100.0, edge: v.get("wi_edge") / 100.0,
+                to: route(v, "wi_dest", "wi_depth") },
         },
     }
 }
@@ -759,7 +848,7 @@ const PLAIN_EXTRAS: Tone = Tone {
     pw: 0.5, ftype: 0, fm: 0.0, fm_ratio: 1.0, chorus: ChorusSet { mix: 0.0, rate: 1.0, depth: 0.0 }, comp: 0.0, glide: 0.0,
     cutoff: 15000.0, fenv: 0.0, fdecay: 1.0, res: 0.0, a: 0.0, d: 0.0, s: 0.0, r: 0.0, vib_hz: 0.0, vib_cents: 0.0, vib_human: 0.0,
     pre_hp: 25.0, drive: 1.0, scoop: Bell { db: 0.0, hz: 800.0 }, presence: Bell { db: 0.0, hz: 3000.0 }, cab_lp: 16000.0, gain: 1.0, pan: 0.0,
-    delay: DelaySet { mix: 0.0, fb: 0.0 }, delay_beats: 0.75, delay_free: 0.0, send: 0.0, model: NO_MODEL, timbre: 0.0, color: 0.0, mov: 0.0, crush: 0.0,
+    delay: DelaySet { mix: 0.0, fb: 0.0, duck: 0.0 }, delay2: NO_SECOND, delay_beats: 0.75, delay_free: 0.0, send: 0.0, model: NO_MODEL, timbre: 0.0, color: 0.0, mov: 0.0, crush: 0.0,
     wave: NO_WAVE, wctl: WaveCtl { morph: 0.0, vowel: 0.0, ens: 1.0 },
     ring: 0.0, bw: Band { base: 20.0, width: 10.0 }, key: 0.0, table: 0, speed: 0, chord: 0, nes: false, d_mode: 0, double: 0.0, gate: 0.0,
     lfo: [crate::modlfo::LFO_OFF; 3], vel_mod: Route::OFF, at_mod: Route::OFF, bits: 0.0, srr: 0.0, od: 0.0, pre: 0,
@@ -789,7 +878,7 @@ fn wave_tone(v: &Values) -> Tone {
         a: pr.a * atk, d: pr.d, s: pr.s, r: pr.r * rel, vib_hz: pr.vib_hz, vib_cents: pr.vib * v.get("vibrato") / 100.0, vib_human: v.get("vib_human") / 100.0,
         drive: WAVE_IN * (1.0 + 150.0 * drive * drive),
         gain: pr.gain * db(v.get("volume")) / WAVE_IN / (1.0 + 20.0 * drive), pan: v.get("pan") / 100.0,
-        delay: DelaySet { mix: v.get("d_mix") / 100.0, fb: 0.35 }, send: v.get("reverb") / 100.0, crush: v.get("crush") / 100.0,
+        delay: DelaySet { mix: v.get("d_mix") / 100.0, fb: 0.35, duck: 0.0 }, send: v.get("reverb") / 100.0, crush: v.get("crush") / 100.0,
         wave: idx as u8, wctl: WaveCtl { morph: v.get("morph") / 100.0 * 0.6, vowel: v.get("vowel") / 100.0, ens: v.get("ensemble") / 100.0 },
         ..PLAIN_EXTRAS
     }
@@ -804,7 +893,7 @@ fn macro_tone(v: &Values) -> Tone {
         glide: v.get("glide") / 1000.0 / 3.0,
         a: v.get("attack") / 1000.0, d, s: v.get("sustain") / 100.0, r: v.get("release") / 1000.0,
         gain: 0.45 * db(v.get("volume")), pan: v.get("pan") / 100.0,
-        delay: DelaySet { mix: v.get("d_mix") / 100.0, fb: 0.35 }, send: v.get("reverb") / 100.0,
+        delay: DelaySet { mix: v.get("d_mix") / 100.0, fb: 0.35, duck: 0.0 }, send: v.get("reverb") / 100.0,
         model: v.get("model") as u8, timbre: v.get("timbre") / 100.0, color: v.get("color") / 100.0, mov: v.get("move") / 100.0, crush: v.get("crush") / 100.0,
         ..PLAIN_EXTRAS
     }

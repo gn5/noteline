@@ -101,14 +101,16 @@ fn alt6_opens_the_page_and_x_arrows_change_a_setting() {
     for _ in 0..4 { u.press(Key::Down); }
     assert_eq!(u.here().0, "cabinet");
     u.press(Key::Down);
+    assert_eq!(u.here().0, "body");
+    u.press(Key::Down);
     assert_eq!(u.here().0, "fold", "TIMBRE under AMP, on the next page");
-    // TIMBRE · FM 2 · PHASER · FLANGER · WAH on one line, ROTARY · OSC 4 · PARA · FORMANT · DRIFT under it (BBD went up
+    // TIMBRE · FM 2 · PHASER · FLANGER · WAH on one line, ROTARY · OSC 4 · WIND · FORMANT · DRIFT under it (BBD went up
     // beside DELAY, 2026-11-27), BREATH · FX under that, then the LFOs
     for k in ["fm2", "ph_mix", "fl_mix", "wah_mix"] { u.press(Key::Right); assert_eq!(u.here().0, k); }
     for _ in 0..4 { u.press(Key::Left); }
     for _ in 0..5 { u.press(Key::Down); }
     assert_eq!(u.here().0, "rot_mix", "ROTARY under TIMBRE");
-    for k in ["o4_level", "para", "fo_mix", "dr_pitch"] { u.press(Key::Right); assert_eq!(u.here().0, k); }
+    for k in ["o4_level", "wi_level", "fo_mix", "dr_pitch"] { u.press(Key::Right); assert_eq!(u.here().0, k); }
     for _ in 0..4 { u.press(Key::Left); }
     for _ in 0..4 { u.press(Key::Down); }
     assert_eq!(u.here().0, "br_level", "BREATH under ROTARY");
@@ -138,7 +140,7 @@ fn alt6_opens_the_page_and_x_arrows_change_a_setting() {
     u.press(Key::Up);
     assert_eq!(u.here().0, "sub_wave");
     for _ in 0..5 { u.press(Key::Up); }
-    assert_eq!(u.here().0, "cabinet");
+    assert_eq!(u.here().0, "body");
     u.press(Key::Right);                                 // CHORUS, as far down as it goes
     assert_eq!(u.here().0, "ch_depth");
     u.press(Key::Left); u.press(Key::Left);
@@ -582,7 +584,7 @@ fn popups_show_the_choices_while_x_is_held() {
     u.press(Key::Right); u.press(Key::Right);
     assert_eq!(u.here().0, "wave");
     u.app.act_down(Key::X, Mods::default(), false, u.now);
-    assert_eq!(popup(&u.app).map(|p| (p.items.len(), p.cur)), Some((21, 0)));
+    assert_eq!(popup(&u.app).map(|p| (p.items.len(), p.cur)), Some((27, 0)));
     u.press(Key::Up);
     assert_eq!(u.here(), ("wave", 1.0));
     u.frame("69_popup_wave");

@@ -6,6 +6,12 @@
 
 use super::*;
 
+/// SLUR EDGE at 100 %: how far the filter opens as a slurred note begins (octaves), and how much louder it is.
+const EDGE_OCT: f32 = 1.2;
+const EDGE_AMP: f32 = 0.6;
+/// How long what follows the note (the filter by KEY, the level, the waves' tone) takes to get to a new one while the voice sounds (s).
+const SETTLE: f32 = 0.003;
+
 /// What a voice's sample needs from its channel and the block, read only.
 pub(crate) struct Frame<'a> {
     pub t: &'a Tone,
@@ -14,8 +20,8 @@ pub(crate) struct Frame<'a> {
     pub beat: f32, pub srate: f32, pub linc: [f32; 3],
     /// any modulation set (else the voice's `Mods` stay 0)
     pub modding: bool,
-    /// the channel's smoothed bend (semitones), its aftertouch, the mod wheel, its free-running LFOs' phases and random values
-    pub bend: f32, pub at: f32, pub wheel: f32, pub lph: [f32; 3], pub lrnd: [f32; 3],
+    /// the channel's smoothed bend (semitones), its aftertouch, the mod wheel, a wind controller's breath and plate, its free-running LFOs' phases and random values
+    pub bend: f32, pub at: f32, pub wheel: f32, pub wind: [f32; 2], /** SLUR EDGE now */ pub edge: f32, pub lph: [f32; 3], pub lrnd: [f32; 3],
     /// the multi sound's multisample (None: still loading, or none picked)
     pub multi: Option<&'a multi::Multi>,
 }
@@ -58,9 +64,10 @@ impl Voice {
         if t.vel_mod.dest != 0 { md[at(t.vel_mod.dest)] += t.vel_mod.depth * self.vel.min(1.0); }
         if t.at_mod.dest != 0 { md[at(t.at_mod.dest)] += t.at_mod.depth * f.at.max(self.at); }
         // MOD 2: the note (middle C 0, four octaves away ±1), the note's random value, the mod wheel
-        if t.x.key_mod.dest != 0 { md[at(t.x.key_mod.dest)] += t.x.key_mod.depth * ((self.note as f32 - 60.0) / 48.0).clamp(-1.0, 1.0); }
+        if t.x.key_mod.dest != 0 { md[at(t.x.key_mod.dest)] += t.x.key_mod.depth * ((self.kn - 60.0) / 48.0).clamp(-1.0, 1.0); }
         if t.x.rnd_mod.dest != 0 { md[at(t.x.rnd_mod.dest)] += t.x.rnd_mod.depth * self.nrnd; }
         if t.x.mw_mod.dest != 0 { md[at(t.x.mw_mod.dest)] += t.x.mw_mod.depth * f.wheel; }
+        if t.x.wind.to.dest != 0 { md[at(t.x.wind.to.dest)] += t.x.wind.to.depth * f.wind[0]; }
         for (k, me) in t.menv.iter().enumerate() {
             if me.dest == 0 { continue; }
             let lv = self.menv[k].tick(me.a, me.d, me.s, me.r, sr);
@@ -128,6 +135,7 @@ impl Voice {
         self.soff *= self.sk;
         let a = &self.art;
         let mut semis = self.note as f32 + a.pitch + self.goff + self.soff + f.bend + s_note + 12.0 * md[modlfo::PITCH] + md[modlfo::FINE];
+        if t.x.wind.vib > 0.0 { semis += t.x.wind.vib * f.wind[1]; }   // WIND's VIBRATO: the plate only pushes up
         if t.p_env != 0.0 { semis += t.p_env * (-self.t / t.p_decay.max(0.001)).exp(); }
         if a.fall > 0.0 && self.rel_t >= 0.0 { semis -= a.fall * (self.rel_t / rel.max(0.05)).min(1.0); }
         // a dive bomb: the whammy bar pushed down while the note is held; a whammy flutter
@@ -157,6 +165,8 @@ impl Voice {
     pub(crate) fn oscillators(&mut self, f: &Frame, md: &modlfo::Mods, p: &Pitch, fe: f32, sv: &StepVals, noise: &mut Noise) -> (f32, f32) {
         let (t, sr) = (f.t, f.sr);
         let (base, vm, lfo) = (p.base, p.vm, p.lfo);
+        // (the instruments' tone by the note: the note as it settles)
+        let tsr = if self.kn == self.note as f32 { sr } else { sr * 2f32.powf((self.kn - self.note as f32) / 12.0) };
         if t.smp.on {
             // the multi sound: its sample in place of the oscillators, at the note's pitch; VEL LEVEL: how much the velocity
             // changes the level (`amp` multiplies by it; the layers already make a soft note softer)
@@ -211,7 +221,7 @@ impl Voice {
                 lfsr_step(&mut self.lfsr3, (adv as u32).min(64), w3 == 7)
             } else {
                 let dt = (f3 / sr).min(0.45);
-                let x = osc(w3, (self.ph3 + fm).rem_euclid(1.0), dt, pw, sr);
+                let x = osc(w3, (self.ph3 + fm).rem_euclid(1.0), dt, pw, tsr);
                 self.ph3 = (self.ph3 + dt).fract();
                 x
             }
@@ -220,11 +230,17 @@ impl Voice {
         let sync = (t.sync + a.sync + 36.0 * md[modlfo::SYNC] + if t.sync_env > 0.0 { t.sync_env * fe } else { 0.0 }).max(0.0);
         let ratio = if sync > 0.0 { 2f32.powf(sync / 12.0) } else { 1.0 };
         if self.watch { self.seen = Seen { fa, f2a, sync, pw, wave: w1 as f32, ..self.seen }; }
-        let copies = if w1 == params::STRING { 0 } else { t.uni as usize };
+        let played = w1 == params::STRING || w1 >= params::PHYS0;
+        let copies = if played { 0 } else { t.uni as usize };
         if w1 == params::STRING {
             let bright = (0.3 + 0.65 * self.vel.min(1.0)) * (1.0 - 0.6 * self.mute);
             let (x, _) = self.mac.tick(macro_osc::PLUCK, base * vm, sr, bright, t.pw);
             ol += x * STRING_LVL; or += x * STRING_LVL;
+        } else if played {
+            // the bowed strings and the reeds: the harder, the more weight on the bow (the breath, where there is one)
+            let press = f.wind[0] * (0.35 + 0.65 * self.vel.min(1.0));
+            let x = self.phys.tick((w1 - params::PHYS0) as usize, base * vm, sr, press, noise.next());
+            ol += x; or += x;
         }
         let dp = xt.drift.pitch;
         for k in 0..copies {
@@ -244,7 +260,7 @@ impl Voice {
                 let p = self.ph[k];
                 let q = (p + fm).rem_euclid(1.0);
                 // PD: the phase bent (its anti-aliasing told how much faster it runs)
-                let x = if pdv > 0.0 { let (q, s) = pd(q, pdv); osc(w1, q, (dt * s).min(0.45), pw, sr) } else { osc(w1, q, dt, pw, sr) };
+                let x = if pdv > 0.0 { let (q, s) = pd(q, pdv); osc(w1, q, (dt * s).min(0.45), pw, tsr) } else { osc(w1, q, dt, pw, tsr) };
                 if sync > 0.0 {
                     let dm = (fq / sr).min(0.45);
                     let mp = self.mph[k] + dm;
@@ -269,7 +285,7 @@ impl Voice {
         // an articulation's layer: the main wave again, some semitones away
         if a.layer > 0.0 {
             let dt = (base * 2f32.powf(a.layer_st / 12.0) * vm / sr).min(0.45);
-            let x = osc(w1, (self.ph[7] + fm).rem_euclid(1.0), dt, pw, sr) * a.layer * 0.5;
+            let x = osc(w1, (self.ph[7] + fm).rem_euclid(1.0), dt, pw, tsr) * a.layer * 0.5;
             self.ph[7] = (self.ph[7] + dt).fract();
             ol += x; or += x;
         }
@@ -294,22 +310,25 @@ impl Voice {
         let (cut, fenv) = if self.dead { (t.cutoff * 0.5, t.fenv * 0.25) } else { (t.cutoff * a.cutoff * (1.0 - 0.6 * m), t.fenv * a.fenv * (1.0 - 0.7 * m)) };
         let mut fc = cut + fenv * self.vel.min(1.0) * fe;
         // KEY: the filter follows the note (from middle C; FILTER 2 doesn't, as on the Digitakt)
-        let kt = if t.key > 0.0 { 2f32.powf((self.note as f32 - 60.0) / 12.0 * t.key) } else { 1.0 };
+        let kt = if t.key > 0.0 { 2f32.powf((self.kn - 60.0) / 12.0 * t.key) } else { 1.0 };
         fc *= kt;
         let dfl = t.x.drift.filter;
         if dfl > 0.0 { fc *= (0.35 * dfl * self.drift[7]).exp(); }   // DRIFT: up to half an octave
         if s_cut != 0.0 { fc *= 2f32.powf(s_cut / 12.0); }
         if t.lfo_cut > 0.0 { fc *= 2f32.powf(2.0 * t.lfo_cut * lfo); }
         if a.sweep != 0.0 { fc *= 2f32.powf(a.sweep * (1.0 - (-self.t / (a.sweep_ms / 1000.0).max(0.001)).exp())); }
+        if t.x.wind.cut > 0.0 { fc *= 2f32.powf(t.x.wind.cut * WindSet::open(f.wind[0])); }   // WIND: the breath opens it
+        if f.edge > 0.0 { fc *= 2f32.powf(EDGE_OCT * f.edge); }
         if md[modlfo::CUTOFF] != 0.0 { fc *= 2f32.powf(4.0 * md[modlfo::CUTOFF]); }
         fc.clamp(20.0, f.sr * 0.45)
     }
 
     /// The level: the envelope by the velocity and the step table, an articulation's tremolo, TREMOLO, the modulation.
-    pub(crate) fn amp(&self, t: &Tone, md: &modlfo::Mods, e: f32, s_vol: f32, p: &Pitch) -> f32 {
+    pub(crate) fn amp(&self, t: &Tone, md: &modlfo::Mods, e: f32, s_vol: f32, p: &Pitch, edge: f32) -> f32 {
         let a = &self.art;
         let mut amp = e * self.vel * s_vol;
         if a.trem > 0.0 { amp *= 1.0 - a.trem * (self.t * a.trem_hz).fract(); }   // each dip ends in a fresh pick
+        if edge > 0.0 { amp *= 1.0 + EDGE_AMP * edge; }
         if t.trem > 0.0 && p.lhz > 0.0 { amp *= 1.0 - t.trem * (0.5 - 0.5 * p.lph.cos()); }   // full at the strike, then pulsing
         if md[modlfo::LEVEL] != 0.0 { amp *= (1.0 + md[modlfo::LEVEL]).max(0.0); }
         amp
@@ -322,7 +341,7 @@ impl Voice {
         let bl = (b.level + md[modlfo::BREATH]).clamp(0.0, 1.0);
         if bl <= 0.0 { return None; }
         let be = self.benv.tick(b.attack, b.decay, b.sustain, rel, sr);
-        let bhz = (b.tone * 2f32.powf((self.note as f32 - 60.0) / 12.0 * b.key)).clamp(40.0, sr * 0.45);
+        let bhz = (b.tone * 2f32.powf((self.kn - 60.0) / 12.0 * b.key)).clamp(40.0, sr * 0.45);
         if self.bfg.0 != bhz { self.bfg = (bhz, (std::f32::consts::PI * bhz / sr).tan()); }   // the same while the note plays
         let n = self.bf.run(noise.next(), self.bfg.1, 2.0 - 1.9 * b.focus, 1);
         Some(n * bl * be * self.vel.min(1.0) * (0.6 + 1.4 * b.focus))
@@ -334,6 +353,13 @@ impl Voice {
         if a.click <= 0.0 || self.t >= a.click_ms * 0.008 { return None; }
         Some(a.click * self.vel.min(1.0) * (-self.t / (a.click_ms / 1000.0).max(0.0002)).exp()
             * (0.5 * noise.next() + 0.5 * (self.t * a.click_hz * TAU).sin()))
+    }
+
+    /// What follows the note and the velocity, a sample nearer to them (there already: nothing).
+    pub(crate) fn settle_note(&mut self, sr: f32) {
+        let (n, k) = (self.note as f32, 1.0 / (SETTLE * sr));
+        if self.kn != n { self.kn += (n - self.kn) * k; if (n - self.kn).abs() < 0.01 { self.kn = n; } }
+        if self.vel != self.vel_to { self.vel += (self.vel_to - self.vel) * k; if (self.vel - self.vel_to).abs() < 1e-3 { self.vel = self.vel_to; } }
     }
 
     /// A sample on: its clocks (counted in samples, so they never drift).
@@ -439,7 +465,7 @@ impl Filters {
     /// The filter by TYPE (`params::FILTERS`): the state-variable filter's low, band, high, notch and peak; LOW 4 two low passes
     /// in a row (24 dB an octave, the resonance on the first); LEGACY LP / HP driven into the filter and out of it, rougher and
     /// ringing more; COMB + / − (`Comb`) at the cutoff; EQ a bell at the cutoff, RESONANCE its gain (50 %: none, below cuts,
-    /// above boosts, ±18 dB). The combs take `fc` (SPACING doesn't move them).
+    /// above boosts, ±18 dB); LADDER Moog's four poles (`ladder`). The combs take `fc` (SPACING doesn't move them).
     fn main(&mut self, (l, r): (f32, f32), ty: u8, s: &FiltSet, sr: f32) -> (f32, f32) {
         let ((g, gr), k, res) = (s.g, s.k, s.res);
         let (f, f2) = (&mut self.f, &mut self.f2);
@@ -455,6 +481,10 @@ impl Filters {
                 // RESONANCE as the bell's gain: 0 cuts 18 dB, 50 % flat, its top (0.95 once clamped) boosts 18 dB
                 let db = if res <= 0.5 { -18.0 + 36.0 * res } else { 18.0 * (res - 0.5) / 0.45 };
                 (f[0].bell(l, g, db), f[1].bell(r, gr, db)) }
+            11 => {
+                let ([fl, fr], [fl2, fr2]) = (f, f2);
+                (ladder(fl, fl2, l, g, res), ladder(fr, fr2, r, gr, res))
+            }
             _ => (f[0].run(l, g, k, ty), f[1].run(r, gr, k, ty)),
         }
     }
@@ -483,10 +513,11 @@ impl Voice {
         v.xf = Default::default();
         let fresh = !v.env.active();
         v.vib.strike(t.vib_human, s.vib);
-        v.note = s.note; v.held = true; v.vel = s.vel; v.age = s.clock; (v.t, v.tn) = (0.0, 0);
+        v.note = s.note; v.held = true; v.vel_to = s.vel; v.age = s.clock; (v.t, v.tn) = (0.0, 0);
         (v.lph, v.lrnd, v.lhold, v.at, v.nrnd) = ([0.0; 3], s.lrnd, s.lhold, 0.0, s.nrnd);
         let seeds = s.seeds;
         if fresh {
+            (v.kn, v.vel) = (s.note as f32, s.vel);
             v.ph = PH0; v.ph3 = 0.66; v.mph = [0.0; 7]; v.fl.clear(t.ftype >= 8);
             (v.fx_n, v.fx_v) = (0.0, (0.0, 0.0));
             (v.fm_y, v.fm2_ph, v.sph, v.ph4) = (0.0, 0.0, 0.0, 0.4);
@@ -508,6 +539,7 @@ impl Voice {
             let bright = (0.3 + 0.65 * s.vel.min(1.0)) * (1.0 - 0.6 * v.mute);
             v.mac.strike(macro_osc::PLUCK, fresh, midi_hz(s.note as f32), sr, bright, t.pw, seed);
         }
+        if t.w1 >= params::PHYS0 && t.model == params::NO_MODEL { v.phys.strike(fresh); }
         if t.model != params::NO_MODEL {
             let tm = (t.timbre + t.mov + 0.2 * (s.vel - 0.7)).clamp(0.0, 1.0);
             v.mac.strike(t.model, fresh, midi_hz(s.note as f32), sr, tm, t.color, seed);

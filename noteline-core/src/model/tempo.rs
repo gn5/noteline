@@ -39,7 +39,7 @@ impl Song {
     /// stretch, the tempo going straight from `bpm0` to `bpm1` (equal: held). `next`: the slot played after it (a ramp
     /// from its last point aims at that bar's first point). Returns the tempo entering `next`.
     pub fn tempo_bar(&self, slot: usize, next: Option<usize>, entering: TempoIn, mut piece: impl FnMut(f64, f64, f64, f64)) -> TempoIn {
-        let full = time_of(self.bar_end());
+        let full = time_of(self.slot_end(slot));
         let Some(vi) = self.tempo_col() else { piece(0.0, full, self.bpm, self.bpm); return TempoIn::hold(self.bpm) };
         let mut st = entering;
         let mut x = 0.0;
@@ -58,7 +58,7 @@ impl Song {
         };
         let Some(v) = self.tempo_voice(vi, slot) else { run(&mut st, &mut x, full); return st };
         let first_next = || next.and_then(|n| self.tempo_voice(vi, n)).and_then(|v| v.points.iter().next()).map(|(k, p)| (time_of(*k) + full, p.val));
-        let mut it = v.points.iter().filter(|(k, _)| **k < self.bar_end()).peekable();
+        let mut it = v.points.iter().filter(|(k, _)| **k < self.slot_end(slot)).peekable();
         while let Some((k, p)) = it.next() {
             let xi = time_of(*k);
             run(&mut st, &mut x, xi);

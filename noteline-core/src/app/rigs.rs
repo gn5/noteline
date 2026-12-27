@@ -16,14 +16,26 @@ pub struct RigPage {
     /// whose cursor `snd` has now (0 SOUNDS, 1.. the rigs), and the other pages' cursors meanwhile
     here: usize,
     kept: [SndCur; RIGS + 1],
-    /// plugins taken out (another one picked, BKSP) since the app opened, as they were set: picked again, each comes back so
-    /// (undo leaves the rigs alone)
-    gone: Vec<(usize, Plug)>,
+    /// the instrument (its id) D + arrows started from: the ones only passed on the way to the app's own sounds don't take its place
+    pub(super) from: Option<Option<Inst>>,
+    /// a patch that left with its plugin's window open (rig, patch): what the window changed goes to it as it closes
+    shut: Option<(usize, usize)>,
+    /// a patch BKSP has just taken out of its place (rig, patch): BKSP again takes it off the list too
+    pub drop: Option<(usize, usize)>,
     /// the rig whose test note ENTER holds
     test: Option<usize>,
+    /// the browser of the app's own sounds: the setting under them the cursor is on (None: on the sounds), and which phrase ENTER
+    /// plays (None: the player's last, else one that suits the sound)
+    pub own_at: Option<usize>,
+    /// the setting it was on last (the left stick goes back to it)
+    pub(super) own_row: usize,
+    pub own_phrase: Option<usize>,
     /// messages and time when they last changed (a page moves while its instrument plays)
     seen: std::cell::Cell<(u32, f64)>,
 }
+/// An instrument for a rig: a plugin (id, name), as it comes or was left, or one of the player's own patches.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Inst { Plug(String, String), Patch(usize) }
 /// What of `SndPage` is a cursor of the page it is on.
 #[derive(Clone, Debug, Default)]
 struct SndCur { param: Option<usize>, via: Option<usize>, au: (usize, usize), flow: Option<usize>, test_at: Option<usize>, plug: Option<usize>, fx_at: usize, fx_list: bool, browse: Option<Browse> }
@@ -40,14 +52,20 @@ impl App {
     pub fn chain(&self, ch: u8) -> Option<&Vec<Plug>> { match rig_of(ch) { Some(k) => Some(&self.rigs[k].chain), None => self.song.plugins.get(&ch) } }
     pub fn chain_mut(&mut self, ch: u8) -> Option<&mut Vec<Plug>> { match rig_of(ch) { Some(k) => Some(&mut self.rigs[k].chain), None => self.song.plugins.get_mut(&ch) } }
     pub(super) fn chain_entry(&mut self, ch: u8) -> &mut Vec<Plug> { match rig_of(ch) { Some(k) => &mut self.rigs[k].chain, None => self.song.plugins.entry(ch).or_default() } }
-    /// The rigs as the shell read them (their files, when the app opens), and what it shares with them.
+    /// The rigs as the shell read them (their files, when the app opens), and what it shares with them (after `shell.sound_params`:
+    /// the EWI's own sound is made ready here).
     pub fn set_rigs(&mut self, rigs: [crate::rig::Rig; RIGS]) {
         self.shell.rigs = rigs.iter().map(crate::rig::RigIn::new).collect();
         self.rigs = rigs;
+        self.rigs_follow();
     }
+    /// The rigs were changed from outside the keys: the engine's side told.
+    pub fn rigs_changed(&mut self) { self.rigs_follow(); }
     /// The audio side told what the rigs' settings are.
     pub(super) fn rigs_follow(&mut self) {
+        for r in &mut self.rigs { r.keep_patch(); }
         for (r, rig) in self.shell.rigs.iter().zip(&self.rigs) { r.follow(rig); }
+        self.own_follow();
         // one switched off with a plugin's window open: the window closes first, so what was changed in it is kept; and none
         // opens while it is off (nothing is loaded)
         let off = |w: Option<(u8, usize)>| w.and_then(|(ch, _)| rig_of(ch)).is_some_and(|k| !self.rigs[k].on);
@@ -69,7 +87,8 @@ impl App {
     pub fn window_closed(&mut self, ch: u8, id: &str) -> Option<&mut Plug> {
         match self.shell.au_open.take() {
             Some((_, slot)) => self.chain_mut(ch)?.get_mut(slot).filter(|p| p.id == id),
-            None => { let k = rig_of(ch)?; self.rig_page.gone.iter_mut().find(|(i, g)| *i == k && g.id == id).map(|(_, p)| p) }
+            None => if let Some((k, p)) = self.rig_page.shut.take().filter(|(k, _)| rig_of(ch) == Some(*k)) { self.rigs[k].patches.get_mut(p).filter(|p| p.id == id) }
+                else { let k = rig_of(ch)?; self.rigs[k].gone.iter_mut().find(|g| g.id == id) }
         }
     }
     /// The MIXER's strip under the cursor. The strips of the rigs come and go (an instrument plugged in or out): the cursor
@@ -88,19 +107,22 @@ impl App {
     /// A plugin leaves channel `ch`: a rig remembers how it was set.
     pub(super) fn plug_gone(&mut self, ch: u8, p: Plug) {
         let Some(k) = rig_of(ch) else { return };
-        self.rig_page.gone.retain(|(i, g)| (*i, &g.id) != (k, &p.id));
-        self.rig_page.gone.push((k, p));
+        self.rigs[k].gone.retain(|g| g.id != p.id);
+        // (one only passed by has nothing to keep; one whose window is still to close may have)
+        let open = self.shell.au_open.is_none() && self.shell.au_window.is_some_and(|(c, _)| c == ch);
+        if open || p != Plug::new(&p.id, &p.name) { self.rigs[k].gone.push(p); }
     }
     /// A plugin for channel `ch`: as it comes, or on a rig as it was when it was taken out.
     pub(super) fn plug_new(&mut self, ch: u8, id: &str, name: &str) -> Plug {
-        match self.rig_page.gone.iter().position(|(k, g)| Some(*k) == rig_of(ch) && g.id == id) { Some(i) => self.rig_page.gone.remove(i).1, None => Plug::new(id, name) }
+        let Some(k) = rig_of(ch) else { return Plug::new(id, name) };
+        match self.rigs[k].gone.iter().position(|g| g.id == id) { Some(i) => self.rigs[k].gone.remove(i), None => Plug::new(id, name) }
     }
     /// The rig whose page this is.
     pub fn rig_here(&self) -> Option<usize> { if let Focus::Rig(k) = self.focus { Some(k as usize) } else { None } }
     /// Rig `k`'s plugins, when they are to be loaded: switched on, with an instrument, and wanted (`RigIn::wanted`).
     pub fn rig_chain(&self, k: usize) -> Option<&Vec<Plug>> {
         let r = &self.rigs[k];
-        self.shell.rigs.get(k).filter(|e| r.on && r.has_instrument() && e.wanted.load(Relaxed)).map(|_| &r.chain)
+        self.shell.rigs.get(k).filter(|e| r.on && !r.chain.is_empty() && r.sounds() && e.wanted.load(Relaxed)).map(|_| &r.chain)
     }
 
     /// SOUNDS and the rigs' pages each keep their cursor: swapped when the focus went from one to another.
@@ -127,7 +149,9 @@ impl App {
         let mut v = vec![RigRow::Inst];
         v.extend(self.au_fx_slots(ch).into_iter().map(RigRow::Fx));
         if self.takes_fx(ch) { v.push(RigRow::Add); }
-        v.extend((0..RIG_PARAMS.len()).map(RigRow::Set));
+        // (a line of single notes: not for a piano's chords)
+        let wind = KINDS[self.rig_here().unwrap_or(0)].wind;
+        v.extend((0..RIG_PARAMS.len()).filter(|i| wind || !crate::rig::wind_only(RIG_PARAMS[*i].key)).map(RigRow::Set));
         v
     }
     /// The row the cursor is on (inside a plugin's settings: that plugin's).
@@ -142,23 +166,80 @@ impl App {
         (self.rig_page.set[self.rig_here().unwrap_or(0)], self.snd.plug) = match to { RigRow::Inst => (None, None), RigRow::Fx(s) => (None, Some(s)), RigRow::Add => (None, Some(ADD_FX)), RigRow::Set(i) => (Some(i), None) };
         self.snd.param = None; self.snd.fx_at = 0; self.snd.fx_list = false;
     }
-    /// The instrument's choices as the popup lists them: none, then the Audio Unit instruments; and which it is.
+    /// The instrument's choices as the popup lists them: none, the app's own sounds, the player's patches, then the Audio Unit
+    /// instruments; and which it is.
     pub fn rig_choices(&self) -> (Vec<String>, usize) {
+        let own = self.own_offered();
         let id = self.rig().chain.first().filter(|p| p.is_instrument()).map(|p| p.id.as_str());
         let mut v = vec!["none".to_string()];
+        if own { v.push(crate::rig::OWN_NAME.into()); }
+        v.extend((0..self.rig().patches.len()).map(|k| self.rig().patch_name(k)));
+        let plugs = v.len();
         v.extend(self.shell.au_instruments.iter().map(|(_, n)| n.clone()));
-        (v, id.and_then(|id| self.shell.au_instruments.iter().position(|(i, _)| i == id)).map_or(0, |i| i + 1))
+        if self.rig().own.on { return (v, usize::from(own)); }
+        if let Some(k) = self.rig().patch { return (v, 1 + usize::from(own) + k); }
+        (v, id.and_then(|id| self.shell.au_instruments.iter().position(|(i, _)| i == id)).map_or(0, |i| i + plugs))
     }
     /// Another instrument in front of the effects (0: none).
     fn rig_pick(&mut self, to: usize) {
         let (names, at) = self.rig_choices();
         // (an instrument not installed here counts as none in the list, but BKSP takes it out)
-        if to == at && (to > 0 || !self.rig().has_instrument()) || to >= names.len() { return; }
-        let ch = rig_ch(self.rig_here().unwrap_or(0));
+        if to == at && (to > 0 || !self.rig().sounds()) || to >= names.len() { return; }
+        if !self.is_held(Act::Edit) { self.rig_page.from = None; }
+        let from = self.rig_page.from.clone().unwrap_or_else(|| self.rig_inst());
+        self.rig_page.from = Some(from.clone());
+        // the app's own: the plugin the arrows started from stays behind it, loaded and as it was set (not one passed on the way),
+        // so going back to it is one key
+        let own = usize::from(self.own_offered());
+        if own == 1 && to == 1 {
+            self.rig_mut().own.on = true;
+            if from != self.rig_inst() { self.rig_plugin(from); }
+            return;
+        }
+        let was_own = std::mem::take(&mut self.rig_mut().own.on);
+        let to = match to.checked_sub(1 + own) {
+            None => None,
+            Some(k) if k < self.rig().patches.len() => Some(Inst::Patch(k)),
+            // back to the plugin behind them, wherever it is in the list
+            _ if was_own && self.rig_inst().is_some() => return,
+            Some(k) => self.shell.au_instruments.get(k - self.rig().patches.len()).map(|(id, n)| Inst::Plug(id.clone(), n.clone())),
+        };
+        if to != self.rig_inst() { self.rig_plugin(to); }
+    }
+    /// The instrument in front of the effects now.
+    fn rig_inst(&self) -> Option<Inst> {
+        let p = self.rig().chain.first().filter(|p| p.is_instrument())?;
+        Some(match self.rig().patch { Some(k) => Inst::Patch(k), None => Inst::Plug(p.id.clone(), p.name.clone()) })
+    }
+    /// Another instrument, or none.
+    fn rig_plugin(&mut self, to: Option<Inst>) {
+        let me = self.rig_here().unwrap_or(0);
+        let ch = rig_ch(me);
+        self.rig_mut().keep_patch();                           // (as it is now)
+        let open = self.shell.au_open == Some((ch, 0));
         // (one in front of the effects, or none: they keep their places unless the instrument comes or goes)
-        self.window_first(ch, 0, to == 0);
-        if self.rig().has_instrument() { let old = self.rig_mut().chain.remove(0); self.plug_gone(ch, old); }
-        if let Some((id, name)) = to.checked_sub(1).and_then(|k| self.shell.au_instruments.get(k)).cloned() { let p = self.plug_new(ch, &id, &name); self.rig_mut().chain.insert(0, p); }
+        self.window_first(ch, 0, to.is_none());
+        if self.rig().has_instrument() {
+            let old = self.rig_mut().chain.remove(0);
+            match self.rig_mut().patch.take() { Some(k) => if open { self.rig_page.shut = Some((me, k)); }, None => self.plug_gone(ch, old) }
+        }
+        let new = match to {
+            None => return,
+            Some(Inst::Patch(k)) => { let Some(p) = self.rig().patches.get(k).cloned() else { return }; self.rig_mut().patch = Some(k); p }
+            Some(Inst::Plug(id, name)) => self.plug_new(ch, &id, &name),
+        };
+        self.rig_mut().chain.insert(0, new);
+    }
+    /// BKSP on INSTRUMENT: none; again, on a patch of the player's own that was there: off the list as well.
+    fn rig_delete(&mut self, was: Option<(usize, usize)>) {
+        let me = self.rig_here().unwrap_or(0);
+        if let Some((_, k)) = was.filter(|(r, _)| *r == me && !self.rig().sounds()) {
+            if k < self.rig().patches.len() { self.rig_mut().patches.remove(k); }
+            return;
+        }
+        let k = self.rig().patch.filter(|_| !self.rig().own.on);
+        self.rig_pick(0);
+        self.rig_page.drop = k.map(|k| (me, k));
     }
 
     /// Keys on a rig's page (D tapped: `rig_tap`).
@@ -168,9 +249,12 @@ impl App {
         // an effect taken out under the cursor: back on the instrument
         if self.snd.plug.is_some_and(|s| s != ADD_FX) && self.plug_here().is_none() || self.snd.plug == Some(ADD_FX) && !self.takes_fx(ch) { self.snd.plug = None; self.snd.param = None; }
         let row = self.rig_row();
+        // (the key held with edit for BKSP on a controller doesn't count)
+        let drop = if k == Act::Velocity { None } else { self.rig_page.drop.take() };
         match row {
             RigRow::Fx(s) => return self.plug_key(ch, s, k, repeat, now),
             RigRow::Add => return self.plug_key(ch, ADD_FX, k, repeat, now),
+            RigRow::Inst if self.snd.param.is_some() && self.rig().own.on => return self.own_key(k, repeat, now),
             RigRow::Inst if self.snd.param.is_some() => return self.au_key(ch, 1, k, repeat, now),
             _ => {}
         }
@@ -184,12 +268,12 @@ impl App {
             }
             if self.any_held() { return; }
             if dy != 0 { return self.rig_list_move(dy); }
-            if dx > 0 && row == RigRow::Inst && self.rig().has_instrument() { self.snd.param = Some(0); self.snd.au = (0, 0); }
+            if dx > 0 && row == RigRow::Inst && self.rig().sounds() { self.snd.param = Some(0); self.snd.au = (0, 0); }
             return;
         }
         let k = if k == Act::Edit && self.is_held(Act::Velocity) { Act::Delete } else { k };
         match k {
-            Act::Delete if !repeat => match row { RigRow::Set(i) => self.rig_mut().set(RIG_PARAMS[i].key, RIG_PARAMS[i].default), _ => self.rig_pick(0) },
+            Act::Delete if !repeat => match row { RigRow::Set(i) => self.rig_mut().set(RIG_PARAMS[i].key, RIG_PARAMS[i].default), _ => self.rig_delete(drop) },
             Act::Hear if !repeat => self.rig_hear(me),
             Act::Back => self.go_to(Area::Pattern),
             _ => {}
@@ -203,7 +287,8 @@ impl App {
     /// D tapped on a rig's page: a plugin's window (or its switch), a setting's switch.
     pub(super) fn rig_tap(&mut self) {
         match self.rig_row() {
-            RigRow::Set(i) => if is_switch(RIG_PARAMS[i].key) { self.rig_mut().flip(RIG_PARAMS[i].key); },
+            RigRow::Set(i) => if is_switch(RIG_PARAMS[i].key) || crate::rig::wind_only(RIG_PARAMS[i].key) { self.rig_mut().flip(RIG_PARAMS[i].key); },
+            RigRow::Inst if self.rig().own.on => self.own_tap(),
             // (switched off: it isn't loaded, there is no window)
             RigRow::Inst => if self.rig().has_instrument() && self.rig().on { self.shell.au_window = Some((rig_ch(self.rig_here().unwrap_or(0)), 0)); },
             RigRow::Fx(s) => self.plug_tap(s),
@@ -213,18 +298,19 @@ impl App {
     /// ENTER: a test note on rig `k` (breath behind it, for the EWI: CC 2 and aftertouch), until ENTER goes up.
     pub(super) fn rig_hear(&mut self, k: usize) {
         let Some(e) = self.shell.rigs.get(k).cloned() else { return };
+        if e.round() { return e.stop(); }                      // (a phrase going round: ENTER stops it, wherever the cursor is)
         self.rig_hear_off();                                   // (one still held on the other page)
         self.rigs_follow();
         e.wanted.store(true, Relaxed);
-        if KINDS[k].wind { for m in [[0xB0, 2, TEST_VEL], [0xD0, TEST_VEL, 0]] { e.play(m); } }
-        e.play([0x90, KINDS[k].test, TEST_VEL]);
+        if KINDS[k].wind { for m in [[0xB0, 2, TEST_VEL], [0xD0, TEST_VEL, 0]] { e.say(m); } }
+        e.say([0x90, KINDS[k].test, TEST_VEL]);
         self.rig_page.test = Some(k);
     }
     pub(super) fn rig_hear_off(&mut self) {
         let Some(k) = self.rig_page.test.take() else { return };
         let Some(e) = self.shell.rigs.get(k) else { return };
-        e.play([0x80, KINDS[k].test, 0]);
-        if KINDS[k].wind { for m in [[0xD0, 0, 0], [0xB0, 2, 0]] { e.play(m); } }
+        e.say([0x80, KINDS[k].test, 0]);
+        if KINDS[k].wind { for m in [[0xD0, 0, 0], [0xB0, 2, 0]] { e.say(m); } }
     }
     /// A rig's page moves while its instrument plays (and while its sound goes on).
     pub(super) fn rig_moves(&self, now: f64) -> bool {
@@ -233,13 +319,13 @@ impl App {
         let (n, at) = self.rig_page.seen.get();
         let at = if e.count() != n { now } else { at };
         self.rig_page.seen.set((e.count(), at));
-        now - at < 0.3 || crate::sound::meter(&self.shell.meters, rig_ch(k)) > 1e-4
+        now - at < 0.3 || e.round() || crate::sound::meter(&self.shell.meters, rig_ch(k)) > 1e-4
     }
 
     /// The MIXER's strips: the song's instruments (as on SOUNDS), the rigs set up (or plugged in), the master.
     pub fn mix_list(&self) -> Vec<(u8, &'static str)> {
         let mut v = crate::sound::instruments(&self.song);
-        for (k, e) in self.shell.rigs.iter().enumerate() { if !self.rigs[k].chain.is_empty() || e.connected() { v.insert(v.len() - 1, (rig_ch(k), RIG)); } }
+        for (k, e) in self.shell.rigs.iter().enumerate() { if self.rigs[k].own.on || !self.rigs[k].chain.is_empty() || e.connected() { v.insert(v.len() - 1, (rig_ch(k), RIG)); } }
         v
     }
     /// The strip of channel `ch`.

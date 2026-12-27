@@ -86,7 +86,7 @@ impl App {
     /// Whether this build has that page.
     // an EWI / SL88 page only once one was plugged in or set up (2026-12-17): a newcomer's page map stays small
     pub fn has_area(&self, a: Area) -> bool {
-        match a { Area::Sounds | Area::Mixer => self.shell.sound_on, Area::Setup => self.setup.is_some(), Area::Capture => self.shell.capture.is_some(), Area::Rig(k) => self.shell.rigs.get(k as usize).is_some_and(|r| r.wanted.load(std::sync::atomic::Ordering::Relaxed) || !self.rigs[k as usize].chain.is_empty()), Area::Rhythm => self.rhythm.is_some(), _ => true }
+        match a { Area::Sounds | Area::Mixer => self.shell.sound_on, Area::Setup => self.setup.is_some(), Area::Capture => self.shell.capture.is_some(), Area::Rig(k) => self.shell.rigs.get(k as usize).is_some_and(|r| r.wanted.load(std::sync::atomic::Ordering::Relaxed) || self.rigs[k as usize].own.on || !self.rigs[k as usize].chain.is_empty()), Area::Rhythm => self.rhythm.is_some(), _ => true }
     }
     /// The map's pages this build has, with their places.
     pub fn map_cells(&self) -> Vec<(Area, i32, i32)> { Self::MAP.iter().copied().filter(|c| self.has_area(c.0)).collect() }

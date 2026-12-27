@@ -22,7 +22,7 @@ fn app() -> App {
     let mut a = App::new(Song::demo());
     a.set_library(scratch::scratch("hunt10_lib"));
     a.shell.sound_on = true;
-    a.shell.sound_params = |s, _| if s == "master" { &RIG_PARAMS[3..4] } else { &[] };        // (its volume, for the MIXER)
+    a.shell.sound_params = |s, _| if s == "master" { let i = RIG_PARAMS.iter().position(|p| p.key == "volume").unwrap(); &RIG_PARAMS[i..=i] } else { &[] };        // (its volume, for the MIXER)
     a.shell.au_instruments = vec![(PT.into(), "Pianoteq 9".into()), (SURGE.into(), "Surge XT".into())];
     a.shell.au_effects = vec![(DELAY.into(), "ValhallaDelay".into()), (SMAS.into(), "ValhallaSupermassive".into())];
     for id in [SMAS, DELAY] {
@@ -86,13 +86,14 @@ fn an_instrument_stepped_past_comes_back_as_it_was() {
     let mut a = app();
     let was = a.rigs.clone();
     a.go_to(Area::Rig(0));
-    with_edit(&mut a, Key::Left);
-    assert_eq!((a.rigs[0].chain[0].id.as_str(), a.rigs[0].chain[0].state.as_str()), (PT, ""), "another one starts as it comes, not as the SL88 has it");
+    // (the list: none, its patch, Pianoteq, Surge)
     with_edit(&mut a, Key::Right);
+    assert_eq!((a.rigs[0].chain[0].id.as_str(), a.rigs[0].chain[0].state.as_str()), (PT, ""), "another one starts as it comes, not as the SL88 has it");
+    with_edit(&mut a, Key::Left);
     assert_eq!(a.rigs, was, "back on it: its patch is still there");
     press(&mut a, Key::Backspace);
     assert!(!a.rigs[0].has_instrument());
-    for _ in 0..2 { with_edit(&mut a, Key::Right); }
+    with_edit(&mut a, Key::Right);
     assert_eq!(a.rigs, was);
     // an effect too
     to_row(&mut a, RigRow::Fx(1));

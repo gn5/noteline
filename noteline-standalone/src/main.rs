@@ -62,6 +62,13 @@ type Rigs = [noteline_core::rig::Rig; noteline_core::rig::RIGS];
 fn read_rigs() -> Rigs {
     std::array::from_fn(|k| std::fs::read_to_string(library::default_root().join(noteline_core::rig::KINDS[k].file)).ok().and_then(|t| noteline_core::rig::Rig::from_text(&t)).unwrap_or_default())
 }
+/// The built-in sounds (the SOUNDS page), then what the EWI and the SL88 play (kept beside the songs, not in them): in that order,
+/// as the EWI may play one of them and must sound before any key is pressed.
+#[cfg(feature = "sound")]
+fn with_sounds(a: &mut App, rigs: Rigs) {
+    (a.shell.sound_params, a.shell.sound_arts, a.shell.shapes) = (noteline_synth::params, noteline_synth::articulations, noteline_synth::SHAPES);
+    a.set_rigs(rigs);
+}
 /// Those that changed since the last time, for the writer thread (the app is locked here: no disk).
 #[cfg(feature = "sound")]
 fn save_rigs(a: &App, was: &mut Rigs, save: &Sender<Save>) {
@@ -136,12 +143,29 @@ impl Standalone {
 }
 
 impl Standalone {
+    /// NOTELINE_NOTES=file: each note of the EWI and the SL88 as it came and as it was played, a line each: rig, came / played, ms, on / off,
+    /// note, velocity, STEPS WAIT, LEAPS WAIT, WHILE MOVING.
+    fn write_notes(&self) {
+        let Some(path) = std::env::var_os("NOTELINE_NOTES") else { return };
+        let rigs = self.app.lock().unwrap_or_else(|e| e.into_inner()).shell.rigs.clone();
+        let mut text = String::new();
+        for (k, e) in rigs.iter().enumerate() {
+            e.keep_diary();
+            for (played, t, m, [step, leap, moving]) in e.diary() {
+                let on = m[0] & 0xF0 == 0x90 && m[2] > 0;
+                text += &format!("{k} {} {:.2} {} {} {} {step} {leap} {moving}\n", if played { "played" } else { "came" }, t * 1000.0, if on { "on" } else { "off" }, m[1], m[2]);
+            }
+        }
+        if text.is_empty() { return; }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = std::io::Write::write_all(&mut f, text.as_bytes()); }
+    }
     /// An instrument plugged in plays at once, on whatever page you are (one unplugged lets its keys go), and the status
     /// line says so.
     fn instruments(&self) {
         let due = self.clock.elapsed().as_secs_f64();
         if due >= self.look_at.get() {
             self.look_at.set(due + 0.5);
+            self.write_notes();
             let news = self.engine.lock().unwrap_or_else(|e| e.into_inner()).plugged();
             if let Some((came, gone)) = news {
                 let mut a = self.app.lock().unwrap_or_else(|e| e.into_inner());
@@ -212,7 +236,7 @@ fn main() {
         if std::env::var_os("NOTELINE_SESSION").is_none() { std::env::set_var("NOTELINE_SESSION", "target/test-songs/timing/.session"); }
     }
     #[cfg(feature = "sound")]
-    match std::env::var("NOTELINE_AU").as_deref() { Ok("list") => { au::print_all(); return; } Ok("render") => { au::render_check(); return; } Ok("shot") => { au::shot_all(); return; } Ok("sweep") => { au::sweep(); return; } Ok("insert") => { au::insert_check(); return; } Ok("rig") => { au::rig_check(); return; } _ => {} }
+    match std::env::var("NOTELINE_AU").as_deref() { Ok("list") => { au::print_all(); return; } Ok("mixlaw") => { au::mix_law(); return; } Ok("render") => { au::render_check(); return; } Ok("shot") => { au::shot_all(); return; } Ok("sweep") => { au::sweep(); return; } Ok("insert") => { au::insert_check(); return; } Ok("rig") => { au::rig_check(); return; } _ => {} }
     // come back to where the app was closed (the demo song the first time; with the built-in sounds, the drums demo on the drum grid)
     // the first launch (no .welcome in the library yet): the 2-5-1 loop, calm to learn on, and the tour on the status line
     let welcome = library::default_root().join(".welcome");
@@ -220,12 +244,10 @@ fn main() {
     let mut a = App::new(if !cfg!(feature = "sound") { Song::demo() } else if first { Song::two_five_one() } else { Song::drum_demo() });
     if cfg!(feature = "sound") { a.show_drums(); }
     a.shell.sound_on = cfg!(feature = "sound");
-    #[cfg(feature = "sound")]
-    a.set_rigs(read_rigs());                     // what the EWI and the SL88 play (kept beside the songs, not in them)
     a.use_keys_file(library::default_root().join(".keys"));   // keys remapped on the help page (the plugin reads the same file)
     #[cfg(feature = "sound")]
     {
-        a.shell.sound_params = noteline_synth::params; a.shell.sound_arts = noteline_synth::articulations; a.shell.shapes = noteline_synth::SHAPES;              // the SOUNDS page (Alt+6)
+        with_sounds(&mut a, read_rigs());
         a.shell.capture = Some(au::capture_render);   // the SAMPLE page: any instrument, an Audio Unit too
         // the Audio Units on this Mac: the tracks page's SOUND (instruments) and AU FX (effects)
         a.shell.au_instruments = au::list("aumu");
@@ -429,5 +451,30 @@ fn main() {
     if let Err(e) = noteline_mac::run_app(host, "Noteline", on_quit) {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, feature = "sound"))]
+mod tests {
+    use super::*;
+    /// The app just opened, its session back, no key pressed yet: the EWI plays the app's own sound picked last time (it was
+    /// silent until the first key).
+    #[test]
+    fn the_ewi_sounds_before_any_key() {
+        let session = App::new(Song::demo()).session_text();
+        let mut rigs = Rigs::default();
+        (rigs[0].own.on, rigs[0].own.preset) = (true, 104);
+        let mut a = App::new(Song::demo());
+        a.shell.sound_on = true;
+        with_sounds(&mut a, rigs);
+        assert!(a.restore_session(&session, 0.0, &|_| None));
+        let mut b = noteline_synth::Blown::new(48000.0, 512);
+        let mut loud = 0.0f32;
+        for i in 0..200 {
+            b.follow(a.own_playing());
+            let evs: &[(usize, [u8; 3])] = if i == 0 { &[(0, [0xB0, 2, 100]), (0, [0x90, 69, 100])] } else { &[] };
+            loud = b.play(evs, 512).expect("its own sound plays").0.iter().fold(loud, |m, x| m.max(x.abs()));
+        }
+        assert!(loud > 0.05, "{loud}");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "noteline-standalone"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Standalone tracker for macOS: a window, the keyboard, and a virtual MIDI output port."
 license = "MIT"

@@ -163,18 +163,18 @@ dependencies = [
 
 [[package]]
 name = "noteline-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "noteline-mac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "noteline-core",
 ]
 
 [[package]]
 name = "noteline-standalone"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "midir",
  "noteline-core",
@@ -184,14 +184,14 @@ dependencies = [
 
 [[package]]
 name = "noteline-synth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "noteline-core",
 ]
 
 [[package]]
 name = "noteline-vst3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "noteline-core",
  "noteline-mac",

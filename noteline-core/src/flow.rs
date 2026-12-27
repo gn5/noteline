@@ -47,7 +47,7 @@ fn pos(g: Get, k: &str) -> bool { g(k) > 0.0 }
 fn always(_: Get) -> bool { true }
 
 use crate::sound::{LIVE_AMP, LIVE_AMP_ENV, LIVE_BREATH, LIVE_CHORUS, LIVE_DELAY, LIVE_EQ, LIVE_FILTER, LIVE_FILTER2, LIVE_FLANGER,
-    LIVE_FORMANT, LIVE_FX, LIVE_GLUE, LIVE_KIT, LIVE_MASTER, LIVE_MIX, LIVE_PHASER, LIVE_REVERB, LIVE_ROTARY, LIVE_WAH};
+    LIVE_FORMANT, LIVE_FX, LIVE_GLUE, LIVE_KIT, LIVE_MASTER, LIVE_MIX, LIVE_PHASER, LIVE_REVERB, LIVE_ROTARY, LIVE_WAH, LIVE_WIND};
 
 const fn step(label: &'static str, lane: Lane, keys: &'static [&'static str], show: &'static [&'static str], viz: Option<usize>, on: fn(Get) -> bool) -> Step {
     Step { label, lane, keys, show, viz, on, here: always, tap: Tap::None, drums: false }
@@ -66,7 +66,7 @@ fn fx_here(g: Get, pre: bool) -> bool {
 }
 
 /// The blocks, in the engine's order (`Chan::tonal`, `Chan::effects`, `Synth::render_from`).
-pub static STEPS: [Step; 31] = [
+pub static STEPS: [Step; 32] = [
     // each note
     Step { here: |g| fx_here(g, true), tap: Tap::Route(&[("bits_pre", 1.0), ("srr_pre", 1.0), ("od_pre", 1.0)]),
            ..step("FX", Lane::Voice, &["bits", "srr", "od"], &["bits", "od"], Some(LIVE_FX), |g| fx_parts(g, true).iter().any(|b| *b)) },
@@ -86,10 +86,11 @@ pub static STEPS: [Step; 31] = [
     Step { here: |g| fx_here(g, false), tap: Tap::Route(&[("bits_pre", 0.0), ("srr_pre", 0.0), ("od_pre", 0.0)]),
            ..step("FX", Lane::Channel, &["bits", "srr", "od"], &["bits", "od"], Some(LIVE_FX), |g| fx_parts(g, false).iter().any(|b| *b)) },
     step("WAH", Lane::Channel, &["wah_mix", "wah_sens"], &["wah_mix"], Some(LIVE_WAH), |g| pos(g, "wah_mix")),
-    step("AMP", Lane::Channel, &["drive", "tight", "mids", "presence", "cabinet", "tone"], &["drive"], Some(LIVE_AMP), always),
+    step("AMP", Lane::Channel, &["drive", "tight", "mids", "presence", "cabinet", "body", "tone"], &["drive"], Some(LIVE_AMP), always),
     step("VOLUME", Lane::Channel, &["volume"], &["volume"], None, always),
     step("COMP", Lane::Channel, &["comp"], &["comp"], Some(LIVE_MIX), |g| pos(g, "comp")),
     step("GATE", Lane::Channel, &["gate"], &["gate"], Some(LIVE_MIX), |g| pos(g, "gate")),
+    step("WIND", Lane::Channel, &["wi_level", "wi_cut", "wi_vib", "wi_drive"], &["wi_level", "wi_cut"], Some(LIVE_WIND), |g| pos(g, "wi_level") || pos(g, "wi_drive") || pos(g, "wi_cut") || pos(g, "wi_vib")),
     step("DOUBLE", Lane::Channel, &["double"], &["double"], None, |g| pos(g, "double")),
     step("PHASER", Lane::Channel, &["ph_mix", "ph_rate"], &["ph_mix"], Some(LIVE_PHASER), |g| pos(g, "ph_mix")),
     step("FLANGER", Lane::Channel, &["fl_mix", "fl_rate"], &["fl_mix"], Some(LIVE_FLANGER), |g| pos(g, "fl_mix")),

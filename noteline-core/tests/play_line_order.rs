@@ -1,7 +1,7 @@
 //! ←→ in the PLAY fields go the way they look (2026-12-16: → from follow went to hold, past cue, and back left to cue):
 //! the box round the field the cursor is on is looked for in the picture, field after field.
 mod scratch;
-use noteline_core::{app::{Area, Field, Key, Mods}, model::Song, pad::Button, view, App, Canvas};
+use noteline_core::{app::{Advance, Area, Audition, Field, Key, Mods}, model::Song, pad::Button, view, App, Canvas};
 
 const SCALE: f32 = 2.0;
 /// Where the cursor's box starts on the PLAY line: the first upright as tall as a box's side (a field filled cyan is lower).
@@ -30,21 +30,23 @@ fn walk(a: &mut App, k: Key) -> Vec<(Field, f32)> {
 #[test]
 fn the_arrows_go_the_way_the_fields_stand() {
     // as it starts, and with everything on and its longest
-    for full in [false, true] {
+    for (full, long) in [(false, false), (true, false), (true, true)] {
         let mut a = App::new(Song::demo());
         a.set_library(scratch::scratch("play_line_order"));
         a.go_to(Area::Play);
         if full {
             a.pad_down(Button::LT, 1.0); a.pad_up(Button::LT, 1.0);      // a pad seen: the edit step first on the line
             a.go_to(Area::Play);
+            a.ring = 1;
             (a.perform, a.names, a.score, a.score_written, a.tick_exact) = (true, true, true, true, true);
             a.toggle_hold(1.0); a.toggle_cue(1.0);
             a.song.transpose = -12; a.song.bars_shown = 4;
         }
+        if long { (a.listen, a.advance, a.pre_beats) = (Audition::Above, Advance::Column, 16); }
         for _ in 0..30 { a.key_down(Key::J, Mods::default(), false, 1.0); a.key_up(Key::J); }
         let right = walk(&mut a, Key::Semicolon);
         println!("{right:?}");
-        assert_eq!(right.len(), 18, "every field");
+        assert_eq!(right.len(), 19, "every field");
         for w in right.windows(2) { assert!(w[1].1 > w[0].1 + 4.0, "→ from {:?} at {} to {:?} at {}", w[0].0, w[0].1, w[1].0, w[1].1); }
         let mut left = walk(&mut a, Key::J);
         left.reverse();

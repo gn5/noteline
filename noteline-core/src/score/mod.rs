@@ -19,13 +19,15 @@ impl Meter {
     /// The song's meter as a score writes it: beats of 3 ticks (or 6, 9) are compound (4 beats × 3 ticks = 12/8, a beat a
     /// dotted quarter); an odd number of beats of 2 ticks is x/8, each tick a 16th (3 × 2 = 3/8, the bar one dotted quarter
     /// beat); the rest x/4.
-    pub fn of(song: &Song) -> Meter {
-        let b = song.beats_per_bar.clamp(1, 16) as Tk;
+    pub fn of(song: &Song) -> Meter { Meter::of_beats(song.beats_per_bar, song.ticks) }
+    /// A bar of `beats` (its own meter: 2026-12-18) in a song of `ticks` a beat, as `of`.
+    pub fn of_beats(beats: u32, ticks: u32) -> Meter {
+        let b = beats.clamp(1, 16) as Tk;
         let group = |beat: Tk| if b == 4 { 2 * beat } else { beat };
-        if song.ticks.is_multiple_of(3) {
+        if ticks.is_multiple_of(3) {
             let beat = 6 * TK;
             Meter { num: b as u32 * 3, den: 8, bar: beat * b, beat, group: group(beat), compound: true, mul: 3, div: 2 }
-        } else if song.ticks == 2 && b % 2 == 1 {
+        } else if ticks == 2 && b % 2 == 1 {
             let bar = 2 * TK * b;
             let (beat, compound) = if b % 3 == 0 { (6 * TK, true) } else { (2 * TK, false) };
             Meter { num: b as u32, den: 8, bar, beat, group: beat, compound, mul: 1, div: 2 }
@@ -79,7 +81,7 @@ pub struct Layer { pub up: Option<bool>, pub evs: Vec<Ev>, pub tuplets: Vec<Tupl
 pub struct StaffBar { pub clef: Clef, pub layers: Vec<Layer>, pub ott: i8 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Bar { pub slot: usize, pub staves: Vec<StaffBar> }
+pub struct Bar { pub slot: usize, pub staves: Vec<StaffBar>, pub meter: Meter }
 
 #[derive(Clone, Debug, PartialEq)]
 /// `oct`: each staff's octave fixed by hand (its notes written that many octaves higher, its clef marked 8vb / 8va).
@@ -105,8 +107,9 @@ fn one_value(m: &Meter, s: Tk, d: Tk, rest: bool) -> bool {
     let on_beats = !rest && s % m.beat == 0 && d % m.beat == 0;
     if m.group > m.beat && crosses(s, e, m.group) && !on_beats && (s != 0 || (rest && d != m.bar)) { return false; }
     if crosses(s, e, m.beat) {
-        // a quarter from the middle of a beat to the middle of the next (8th, quarter, 8th; its group's middle is not crossed)
-        if !rest && !m.compound && d == m.beat && s % m.beat == m.beat / 2 && m.group > m.beat { return true; }
+        // a quarter from the middle of a beat to the middle of the next (8th, quarter, 8th; its group's middle is not
+        // crossed), in 3/4 too
+        if !rest && !m.compound && d == m.beat && s % m.beat == m.beat / 2 { return true; }
         // a note shorter than a beat never crosses one; a longer one starts on a beat, in compound time it is whole beats
         // (no half note over a 9/8 beat and a third); rests are whole beats, one each unless the bar has halves (3/4, 9/8)
         if d < m.beat || s % m.beat != 0 { return false; }
@@ -152,11 +155,12 @@ fn pieces(m: &Meter, s: Tk, d: Tk, rest: bool, out: &mut Vec<(Tk, Tk)>) {
 /// Pitch class on the line of fifths: C 0, G 1 … B 5, F# 6; the flat spelling is 12 less.
 fn lof(pc: i32) -> i32 { (pc.rem_euclid(12) * 7) % 12 }
 
-/// Krumhansl–Kessler: the key the notes (pitch class, weight) fit best; the bass note it ends on breaks near ties.
-fn find_key(weights: &[f64; 12], last_bass: Option<i32>) -> (i32, bool) {
+/// Krumhansl–Kessler: the key the notes (pitch class, weight) fit best; the bass note it ends on breaks near ties, and
+/// how it opens and closes (`edges`) counts too: a gigue in C that spends most of its time in G is still in C.
+fn find_key(weights: &[f64; 12], edges: &[f64; 12], last_bass: Option<i32>) -> (i32, bool) {
     const MAJ: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
     const MIN: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
-    let corr = |p: &[f64; 12], t: usize| {
+    let corr_of = |weights: &[f64; 12], p: &[f64; 12], t: usize| {
         let (mx, my) = (weights.iter().sum::<f64>() / 12.0, p.iter().sum::<f64>() / 12.0);
         let (mut num, mut dx, mut dy) = (0.0, 0.0, 0.0);
         for i in 0..12 { let (x, y) = (weights[(i + t) % 12] - mx, p[i] - my); num += x * y; dx += x * x; dy += y * y; }
@@ -171,7 +175,8 @@ fn find_key(weights: &[f64; 12], last_bass: Option<i32>) -> (i32, bool) {
     for t in 0..12 { for minor in [false, true] {
         let scale = if minor { &IN_MIN } else { &IN_MAJ };
         let out = (0..12).filter(|&i| !scale[i]).map(|i| weights[(i + t) % 12]).sum::<f64>() / total;
-        let mut r = corr(if minor { &MIN } else { &MAJ }, t) - out;
+        let p = if minor { &MIN } else { &MAJ };
+        let mut r = corr_of(weights, p, t) - out + 0.5 * corr_of(edges, p, t);
         if last_bass == Some(t as i32) { r += 0.15; }
         if r > best.0 { best = (r, t as i32, minor); }
     } }
@@ -209,6 +214,10 @@ impl Score {
         let m = Meter::of(song);
         let (cols, mut per) = gather(song, heard, &m);
         let nbars = per.len();
+        // each bar in its own meter (2026-12-18), and where each starts (written)
+        let mb = |b: usize| Meter::of_beats(song.slot_beats(b), song.ticks);
+        let starts: Vec<Tk> = (0..nbars).scan(0, |a, b| { let s = *a; *a += mb(b).bar; Some(s) }).collect();
+        let m = if nbars > 0 { mb(0) } else { m };
         // the key: the columns' own when any column was given one, else found from the notes
         let declared = cols.iter().find(|&&vi| song.tracks[vi].root != 0 || song.tracks[vi].scale != 0);
         let key = if let Some(&vi) = declared {
@@ -217,11 +226,18 @@ impl Score {
             let tonic = t.root + shift(vi);
             Key { fifths: fifths_of(tonic, minor), tonic: tonic.rem_euclid(12), minor }
         } else {
+            let add = |w: &mut [f64; 12], bar: &Vec<Vec<N>>| for n in bar.iter().flatten() { w[n.midi.rem_euclid(12) as usize] += (n.e - n.s) as f64; };
             let mut w = [0.0f64; 12];
-            for bar in &per { for col in bar { for n in col { w[n.midi.rem_euclid(12) as usize] += (n.e - n.s) as f64; } } }
+            for bar in &per { add(&mut w, bar); }
             // the bass note the piece ends on: the lowest of those that end last
             let last = per.iter().rev().find_map(|bar| bar.iter().flatten().min_by_key(|n| (-n.e, n.midi)).map(|n| n.midi.rem_euclid(12)));
-            let (tonic, minor) = find_key(&w, last);
+            // how it opens and closes: the first two bars with notes (past an upbeat of less than half a bar) and the last two
+            let full: Vec<&Vec<Vec<N>>> = per.iter().filter(|b| b.iter().any(|c| !c.is_empty())).collect();
+            let short = full.first().is_some_and(|b| 2 * b.iter().flatten().map(|n| n.e - n.s).sum::<Tk>() < m.bar);     // (bar 1's meter)
+            let from = (short && full.len() > 3) as usize;
+            let mut edges = [0.0f64; 12];
+            for bar in full.iter().skip(from).take(2).chain(full.iter().skip(full.len().saturating_sub(2).max(from + 2))) { add(&mut edges, bar); }
+            let (tonic, minor) = find_key(&w, &edges, last);
             Key { fifths: fifths_of(tonic, minor), tonic, minor }
         };
         let set = song.score_set;
@@ -240,13 +256,13 @@ impl Score {
         // an upbeat: a first bar silent for half of it or more; the last bar is then as much shorter, as printed, when
         // nothing sounds there
         let upbeat = per.first().filter(|_| nbars > 1).and_then(|b| b.iter().flatten().map(|n| n.s).min()).filter(|&t| 2 * t >= m.bar);
-        let last_end = upbeat.filter(|&t| per[nbars - 1].iter().flatten().all(|n| n.e <= t) && per[nbars - 1].iter().any(|c| !c.is_empty())).unwrap_or(m.bar);
+        let last_end = upbeat.filter(|&t| per[nbars - 1].iter().flatten().all(|n| n.e <= t) && per[nbars - 1].iter().any(|c| !c.is_empty())).unwrap_or(mb(nbars.saturating_sub(1)).bar);
         // spelling: the whole song's notes in time order (what is tied in over a barline keeps its note's spelling)
         let mut order: Vec<(usize, usize, usize)> = (0..nbars).flat_map(|b| per[b].iter().enumerate().flat_map(move |(ci, c)| (0..c.len()).map(move |k| (b, ci, k)))).collect();
         order.sort_by_key(|&(b, ci, k)| { let n = &per[b][ci][k]; (b, n.s, -n.midi) });
         let notes: Vec<spell::Note> = order.iter().map(|&(b, ci, k)| {
             let n = &per[b][ci][k];
-            spell::Note { t: b as Tk * m.bar + n.s, dur: n.e - n.s, midi: n.midi, col: ci }
+            spell::Note { t: starts[b] + n.s, dur: n.e - n.s, midi: n.midi, col: ci }
         }).collect();
         let mut spelt: Vec<Vec<Vec<(i32, i32)>>> = per.iter().map(|b| b.iter().map(|c| vec![(0, 0); c.len()]).collect()).collect();
         let mut last: Vec<(i32, (i32, i32))> = vec![(i32::MIN, (0, 0)); nc];
@@ -261,11 +277,11 @@ impl Score {
             let mut sb = vec![];
             for (st, &clef) in plan.clefs.iter().enumerate() {
                 let mine: Vec<usize> = (0..nc).filter(|&ci| plan.staff[ci] == st && !bar_notes[ci].is_empty()).collect();
-                let mut layers = layers_of(&m, &mine, bar_notes, &spelt[b], if b + 1 == nbars { last_end } else { m.bar });
+                let mut layers = layers_of(&mb(b), &mine, bar_notes, &spelt[b], if b + 1 == nbars { last_end } else { mb(b).bar });
                 accidentals(&mut layers, key.fifths);
                 sb.push(StaffBar { clef, layers, ott: 0 });
             }
-            bars.push(Bar { slot: b, staves: sb });
+            bars.push(Bar { slot: b, staves: sb, meter: mb(b) });
         }
         // an upbeat: its bar shows only its notes, no rests before them
         if let Some(t) = upbeat {
@@ -573,9 +589,36 @@ fn layers_of(m: &Meter, mine: &[usize], notes: &[Vec<N>], spelt: &[Vec<(i32, i32
 /// the highest note is.
 fn two_layers(all: Vec<Chord>) -> Option<Vec<Vec<Chord>>> {
     let mut spans: Vec<Chord> = vec![];
-    for c in all {
-        match spans.iter_mut().find(|d| d.0 == c.0 && d.1 == c.1) { Some(d) => d.2.extend(c.2), None => spans.push(c) }
+    for c in all { join(&mut spans, c); }
+    // three struck together that no two layers can hold (a double stop held over an 8th): the longest is written as
+    // long as the next one, on its stem, and tied on (`cut_longest`), until they fit or nothing is left to cut
+    loop {
+        if let Some(g) = sides(&spans) { return Some(g); }
+        if !cut_longest(&mut spans) { return None; }
     }
+}
+
+/// A chord into the list: onto the one of the same span, else its own.
+fn join(spans: &mut Vec<Chord>, c: Chord) {
+    match spans.iter_mut().find(|d| d.0 == c.0 && d.1 == c.1) { Some(d) => d.2.extend(c.2), None => spans.push(c) }
+}
+
+/// Of the spans that start together (two or more), the longest cut at the next longest's end: its first part joins that
+/// chord, tied, the rest goes on as a span of its own (tied in: no source of its own). False when no two start together.
+fn cut_longest(spans: &mut Vec<Chord>) -> bool {
+    let Some(i) = (0..spans.len()).filter(|&i| spans.iter().any(|d| d.0 == spans[i].0 && d.1 < spans[i].1)).max_by_key(|&i| spans[i].1 - spans[i].0) else { return false };
+    let c = spans.remove(i);
+    let to = spans.iter().filter(|d| d.0 == c.0 && d.1 < c.1).map(|d| d.1).max().unwrap();
+    let head = c.2.iter().map(|h| Head { tie: true, ..h.clone() }).collect();
+    join(spans, (c.0, to, head, c.3));
+    spans.push((to, c.1, c.2, None));
+    true
+}
+
+/// Each span on one of two sides, so that no two on a side overlap (None if that can't be), the side with the higher
+/// notes first.
+fn sides(spans: &[Chord]) -> Option<Vec<Vec<Chord>>> {
+    let mut spans = spans.to_vec();
     spans.sort_by_key(|c| (c.0, c.1));
     let meets = |a: &Chord, b: &Chord| a.0 < b.1 && b.0 < a.1;
     let mut side: Vec<Option<usize>> = vec![None; spans.len()];

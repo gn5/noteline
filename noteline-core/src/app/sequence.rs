@@ -88,6 +88,8 @@ impl App {
         if f == Field::Transpose && (k == Act::Delete || (k == Act::Edit && self.is_held(Act::Velocity))) { self.song.transpose = 0; return; }
         // the bars on screen: BKSP back to one
         if f == Field::Shown && (k == Act::Delete || (k == Act::Edit && self.is_held(Act::Velocity))) { self.song.bars_shown = 1; return; }
+        // play mode's notes: BKSP back to ringing on
+        if f == Field::Ring && (k == Act::Delete || (k == Act::Edit && self.is_held(Act::Velocity))) { self.ring = 0; return; }
         // the score's staves: BKSP (or {X}+{D}) all automatic again
         if f == Field::Staff && (k == Act::Delete || (k == Act::Edit && self.is_held(Act::Velocity))) { self.staff_auto(); return; }
         let Some((dx, dy)) = dir(k) else { return };
@@ -101,7 +103,11 @@ impl App {
                 Field::Bpm => if self.shell.bpm_editable && !self.player.playing {
                     self.song.bpm = (self.song.bpm + if dx != 0 { dx } else { -dy * 10 } as f64).clamp(20.0, 300.0);
                 },
-                Field::Meter => if !self.player.playing { self.set_meter((self.song.beats_per_bar as i32 + if dx != 0 { dx } else { -dy }).clamp(1, 7) as u32); },
+                Field::Meter => if !self.player.playing {
+                    // ←→ this bar's pattern (every slot that plays it), ↑↓ the whole song
+                    let b = self.song.pat_beats(self.view_pat_index()) as i32;
+                    if dx != 0 { self.set_pat_meter((b + dx).clamp(1, 7) as u32); } else { self.set_meter((b - dy).clamp(1, 7) as u32); }
+                },
                 Field::Snap => self.tick_exact = !self.tick_exact,
                 Field::Ticks => if !self.player.playing { self.set_ticks((self.song.ticks as i32 + if dx != 0 { dx } else { -dy }).clamp(1, 9) as u32); },
                 Field::Listen => { let i = Audition::ALL.iter().position(|a| *a == self.listen).unwrap_or(0) as i32; self.listen = Audition::ALL[(i + if dx != 0 { dx } else { -dy }).rem_euclid(Audition::ALL.len() as i32) as usize]; }
@@ -110,6 +116,7 @@ impl App {
                 Field::Hold => { let now = self.last_key_at; self.toggle_hold(now); }
                 Field::Cue => { let now = self.last_key_at; self.toggle_cue(now); }
                 Field::Perform => { let now = self.last_key_at; self.toggle_perform(now); }
+                Field::Ring => self.ring = (self.ring as i32 + if dx != 0 { dx } else { -dy }).rem_euclid(RING.len() as i32) as usize,
                 Field::Names => self.names = !self.names,
                 Field::Score => self.score = !self.score,
                 Field::ScoreKey => self.score_written = !self.score_written,

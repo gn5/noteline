@@ -147,7 +147,7 @@ fn play_fields_and_bpm() {
     assert_eq!(u.app.play_mode, PlayMode::BeforeCursor);
     u.press(Key::Right); u.hold(Key::X, &[Key::Up]);        // the fields are one line: ←→ between them
     assert_eq!(u.app.pre_beats, 5);
-    for _ in 0..13 { u.press(Key::Right); }                // enter · then · follow · hold · cue · edit/play · notes · score · score key · staves · bars · transpose · bpm (at the right end)
+    for _ in 0..14 { u.press(Key::Right); }                // enter · then · follow · cue · hold · edit/play · stop · notes · score · score key · staves · bars · transpose · bpm (at the right end)
     assert_eq!(u.app.seq_field, Some(Field::Bpm));
     u.hold(Key::X, &[Key::Down, Key::Right]);
     assert_eq!(u.app.song.bpm, 111.0);
@@ -1569,9 +1569,9 @@ fn a_song_in_three_four_has_twelve_16ths_a_bar() {
     let mut u = User::new();
     let before = u.app.song.clone();
     u.alt(Key::Digit(3));                                   // the PLAY fields
-    for _ in 0..15 { u.press(Key::Right); }                 // from · beats · enter · then · follow · hold · cue · edit/play · notes · score · score key · staves · bars · transpose · bpm · meter
+    for _ in 0..16 { u.press(Key::Right); }                 // from · beats · enter · then · follow · hold · cue · edit/play · notes · score · score key · staves · bars · transpose · bpm · meter
     assert_eq!(u.app.seq_field, Some(Field::Meter));
-    u.hold(Key::X, &[Key::Left]);
+    u.hold(Key::X, &[Key::Down]);                           // (↑↓ the whole song, ←→ this bar)
     assert_eq!(u.app.song.beats_per_bar, 3);
     for p in &u.app.song.patterns {
         for v in p {
@@ -1614,8 +1614,8 @@ fn a_song_in_three_four_has_twelve_16ths_a_bar() {
     assert_eq!(u.app.song, before);
     u.redo();
     u.alt(Key::Digit(3));
-    for _ in 0..15 { u.press(Key::Right); }
-    u.hold(Key::X, &[Key::Right]);
+    for _ in 0..16 { u.press(Key::Right); }
+    u.hold(Key::X, &[Key::Up]);
     assert_eq!(u.app.song.beats_per_bar, 4);
     assert!(u.app.song.patterns.iter().flatten().all(|v| v.end == key(16.0) && v.hidden.is_none()));
     assert_eq!(u.app.song.patterns, before.patterns, "the hidden 4th beat comes back as it was");
@@ -1776,7 +1776,7 @@ fn the_setup_page_walks_the_shells_settings_and_marks_a_change_for_it() {
             Row::new("MIDI", "midi_out", "OUT", vec!["Noteline (virtual port)".into()], 0),
         ],
         cpu: Some(cpu), info: vec!["audio: Scarlett 2i2 USB · 48000 Hz · 256 frames = 5.3 ms · device latency 1.4 ms · a long name to wrap".into()], changed: false,
-        about: vec!["version 0.1.0".into(), "built 2026-11-21 10:00".into(), "commit 3f0f45a0c1".into(), "github.com/gn5/tracker/commit/3f0f45a0c1".into()],
+        about: vec!["version 0.1.0".into(), "built 2026-11-21 10:00".into(), "commit 3f0f45a0c1".into(), "github.com/gn5/noteline/commit/3f0f45a0c1".into()],
         ..Setup::default()
     });
     u.alt(Key::Digit(8));
@@ -2256,7 +2256,7 @@ fn popups_on_the_play_fields_tracks_and_key_fx() {
     u.app.act_up(Key::X);
     assert!(view::popup(&u.app).is_none(), "only while X is held");
     let mut seen = vec![];
-    for _ in 0..15 {
+    for _ in 0..16 {
         u.press(Key::Right);
         x_down(&mut u);
         seen.push((u.app.seq_field.unwrap(), view::popup(&u.app).map(|p| p.items.len())));
@@ -2264,7 +2264,7 @@ fn popups_on_the_play_fields_tracks_and_key_fx() {
         u.app.act_up(Key::X);
     }
     assert_eq!(seen, vec![(Field::Beats, None), (Field::Listen, Some(3)), (Field::Advance, Some(3)), (Field::Follow, Some(1)),
-        (Field::Cue, None), (Field::Hold, None), (Field::Perform, None), (Field::Names, None), (Field::Score, None), (Field::ScoreKey, None), (Field::Staff, None), (Field::Shown, None), (Field::Transpose, None), (Field::Bpm, None), (Field::Meter, None)]);
+        (Field::Cue, None), (Field::Hold, None), (Field::Perform, None), (Field::Ring, Some(7)), (Field::Names, None), (Field::Score, None), (Field::ScoreKey, None), (Field::Staff, None), (Field::Shown, None), (Field::Transpose, None), (Field::Bpm, None), (Field::Meter, None)]);
     // tracks page: channel (with the columns on each), kind, root
     u.alt(Key::Digit(4));
     for (f, n) in [(TrkField::Ch, 16), (TrkField::Kind, 2), (TrkField::Root, 12)] {

@@ -176,3 +176,36 @@ fn crossfades_allocate_nothing() {
         drop(old);
     }
 }
+
+/// The EWI page's own sounds: the phrase going round, another sound on every block or so, the breath and the plate, let go.
+#[test]
+fn the_apps_own_wind_sounds_allocate_nothing() {
+    use noteline_core::rig::{Rig, EWI};
+    let mut a = App::new(Song::demo());
+    a.shell.sound_params = noteline_synth::params;
+    let mut rig = Rig::default();
+    rig.own.on = true;
+    a.set_rigs([rig, Rig::default()]);
+    let e = a.shell.rigs[EWI].clone();
+    let mut b = noteline_synth::Blown::new(SR as f32, N);
+    let mut evs = Vec::with_capacity(2048);
+    let n = a.own_columns().iter().map(|c| c.1.len()).sum::<usize>();
+    let ev = noteline_core::phrase::demo(2, 0);
+    let mut count = 0;
+    a.rigs_changed();
+    b.follow(a.own_playing());
+    for i in 0..n {
+        a.rigs[EWI].own.preset = i;
+        // (the published delay patches in turn, a second one after the first or beside it)
+        a.rigs[EWI].own.set = [("d_mode".to_string(), (5 + i % 27) as f32), ("d_mix".to_string(), 100.0), ("d2_patch".to_string(), (i % 28) as f32), ("d2_way".to_string(), (i / 2 % 2) as f32)].into();
+        a.rigs_changed();                                          // (the app's thread: may allocate)
+        count += allocs(|| {
+            if i == 0 { e.go_round(&ev); }
+            if i == n / 2 { e.play([0x90, 60, 127]); }
+            if i == n / 2 + 1 { e.play([0x80, 60, 0]); e.go_round(&ev); }
+            for _ in 0..12 { b.follow(a.own_playing()); evs.clear(); e.take_block(&mut evs, N, SR); assert!(b.play(&evs, N).is_some()); }
+            if i == n - 1 { e.stop(); }
+        });
+    }
+    assert_eq!(count, 0);
+}

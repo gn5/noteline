@@ -20,7 +20,7 @@ impl App {
     /// instrument or a built-in sound plays there.
     pub fn takes_fx(&self, ch: u8) -> bool {
         self.shell.sound_on && !self.shell.au_effects.is_empty()
-            && (ch == MASTER_CH || self.chain(ch).and_then(|c| c.first()).is_some_and(|p| p.is_instrument()) || self.channel_sounds(ch))
+            && (ch == MASTER_CH || self.chain(ch).and_then(|c| c.first()).is_some_and(|p| p.is_instrument()) || rig_of(ch).is_some_and(|k| self.rigs[k].own.on) || self.channel_sounds(ch))
     }
     /// The SOUNDS list: (instrument, None) for each, (instrument, Some(place)) for its effects, and under the cursor's
     /// instrument (instrument, Some(`ADD_FX`)).

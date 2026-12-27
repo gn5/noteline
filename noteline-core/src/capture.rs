@@ -29,7 +29,7 @@ pub const TRIM: [&str; 2] = ["keep", "trim"];
 
 #[allow(clippy::too_many_arguments)]
 const fn s(key: &'static str, label: &'static str, group: &'static str, min: f32, max: f32, step: f32, default: f32, fmt: Fmt) -> SoundParam {
-    SoundParam { key, label, group, min, max, step, default, fmt, note: 0, log: false, sub: &[], order: &[] }
+    SoundParam { key, label, group, min, max, step, default, fmt, note: 0, log: false, sub: &[], order: &[], about: &[] }
 }
 const fn lg(p: SoundParam) -> SoundParam { SoundParam { log: true, ..p } }
 

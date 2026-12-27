@@ -32,7 +32,8 @@ pub struct SessPage {
 enum Kept { Yes, Nowhere, Unread, Failed }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessConfirm { Enter(u64), Empty(usize) }
+pub enum SessConfirm { Enter(u64), Empty(usize), /// the open song out of its session, into this one
+    Move(usize) }
 
 impl SessPage {
     pub fn page(&self) -> usize { self.slot / PER_PAGE }
@@ -310,7 +311,8 @@ impl App {
         if self.sess.book.by_id(id).is_none() { self.sess.msg = "that song is no longer in the list".into(); return; }
         if self.sess_enter(id, now) { self.sess_close(); }
     }
-    /// The open song into the session under the cursor, out of the one it was in; never saved: it gets a file first.
+    /// The open song into the session under the cursor; never saved: it gets a file first. In another session already: asked
+    /// first, as it leaves that one (a D too many on "+" took a song out of its session unnoticed, 2026-12-19).
     fn sess_add(&mut self, now: f64) {
         let own = |d: &Path| library::is_kept_folder(d, &self.files.root);
         if self.files.file.as_ref().is_none_or(|p| p.parent().is_some_and(own)) {
@@ -321,6 +323,13 @@ impl App {
         if !self.sess_load() { return; }
         let from = self.sess.book.find(&path).map(|f| f.0);
         let to = self.sess.slot;
+        if let Some(f) = from.filter(|f| *f != to && self.sess.confirm != Some(SessConfirm::Move(to))) {
+            self.sess.confirm = Some(SessConfirm::Move(to));
+            let (again, name) = (self.hint("{D}"), self.sess.book.slots[f].shown());
+            self.sess.msg = format!("{} is in {name} (page {}, session {}) · {again} again to move it here", self.files.name(), f / PER_PAGE + 1, f % PER_PAGE + 1);
+            return;
+        }
+        self.sess.confirm = None;
         self.sess.book.put(to, &path);
         if !self.sess_save() || !self.sessions_keep() { return; }
         self.sess_song_home();

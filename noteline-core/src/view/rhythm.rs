@@ -26,14 +26,14 @@ pub(super) fn draw_rhythm(c: &mut Canvas, app: &App, outer: &App, now: f64) {
     let Some(zone) = app.rhythm_zone() else { return };
     let place = app.player.place(now);
     let playing = place.map(|(s, t)| (app.song.seq.get(s).copied().unwrap_or(PROGRAMS), t));
-    let shown = app.view_slot();
+    let shown = app.rhythm_bar();
     draw_settings(c, app);
     // the bar
     let sv = pieces_voice(app, 0, &stack_pieces(app, shown, 1), 1);
     let at = playing.filter(|p| p.0 == shown).map(|p| p.1);
     c.text("BAR", VX0 - 2.0, 20.0, Face::B9, LABEL, Align::Left);
     draw_voice(c, app, 0, bar_x(0), sv.clone(), Some(shown), at.map(|t| t as usize), at, now);
-    draw_cursor(c, app, bar_x(0), sv, now);
+    if shown == app.view_slot() { draw_cursor(c, app, bar_x(0), sv, now); }     // (FOLLOW: the cursor can be on another one)
     draw_pages(c, app, zone, place.and_then(|p| App::rhythm_step(p.0)));
     draw_chains(c, app, zone, place.and_then(|p| App::rhythm_step(p.0)));
     draw_bars(c, app, zone, shown, playing);
@@ -52,7 +52,7 @@ pub(super) fn draw_rhythm(c: &mut Canvas, app: &App, outer: &App, now: f64) {
     draw_piano(c, app, now);
 }
 
-/// ON, what every hit is, the ticks a beat: where the sequence is on the pattern.
+/// ON, what every hit is, the ticks a beat, FOLLOW: where the sequence is on the pattern.
 fn draw_settings(c: &mut Canvas, app: &App) {
     let Some(inner) = app.inner.as_ref() else { return };
     strip_label(c, "RHYTHM", TOP - 22.0);
@@ -62,7 +62,7 @@ fn draw_settings(c: &mut Canvas, app: &App) {
         let here = zone == Some(RhyZone::Settings) && inner.row == Some(*r);
         if here && app.is_held(Act::Edit) { c.rect_a(STRIP_L - 6.0, y - 11.0, xr - STRIP_L + 12.0, 22.0, col::CYAN, 0.15); }
         let lw = c.text(r.label(), STRIP_L, y, Face::R12, if here { col::TEXT } else { col::DIM }, Align::Left);
-        if *r == RhyRow::On { switch(c, xr, y, inner.on, track_color(app, 0)); }
+        if let RhyRow::On | RhyRow::Follow = r { switch(c, xr, y, if *r == RhyRow::On { inner.on } else { inner.follow }, track_color(app, 0)); }
         else {
             let v = clip_text(c, &app.rhythm_show(*r), Face::R12, xr - STRIP_L - lw - 8.0);
             c.text(&v, xr, y, Face::R12, if here { col::TEXT } else { 0xbdbdbd }, Align::Right);
@@ -123,6 +123,8 @@ fn draw_chains(c: &mut Canvas, app: &App, zone: RhyZone, playing: Option<(usize,
 fn draw_bars(c: &mut Canvas, app: &App, zone: RhyZone, shown: usize, playing: Option<(usize, f64)>) {
     c.text("BARS", X, BARS_Y - 15.0, Face::B9, LABEL, Align::Left);
     let used = app.rhythm_chain(app.rhythm_cursor().0).steps;
+    // the box: the cursor's bar here, elsewhere the one shown large
+    let boxed = if zone == RhyZone::Bars { app.view_slot() } else { shown };
     let (colour, beats, end) = (track_color(app, 0), app.song.beats_per_bar.max(1) as usize, time_of(app.song.bar_end()) as f32);
     for (p, bar) in app.song.patterns.iter().enumerate().skip(app.rhythm_page() * PAGE_BARS).take(PAGE_BARS) {
         let (x, y) = (X + (p % PER_ROW) as f32 * BARS_SP.0, BARS_Y + (p % PAGE_BARS / PER_ROW) as f32 * BARS_SP.1);
@@ -138,7 +140,7 @@ fn draw_bars(c: &mut Canvas, app: &App, zone: RhyZone, shown: usize, playing: Op
             c.rect_a(*hx, y + 23.0, w, 18.0, colour, if chained || p == shown { 1.0 } else { 0.55 });
         }
         if let Some((_, t)) = playing.filter(|q| q.0 == p) { c.rect(x + 4.0 + t as f32 / end * STRIP_W, y + 20.0, 1.5, 25.0, col::CYAN); }
-        if p == shown { c.stroke_rect(x - 3.0, y, 140.0, 50.0, if zone == RhyZone::Bars { col::CYAN } else { col::BOX_DIM }); }
+        if p == boxed { c.stroke_rect(x - 3.0, y, 140.0, 50.0, if zone == RhyZone::Bars { col::CYAN } else { col::BOX_DIM }); }
     }
 }
 
@@ -155,6 +157,7 @@ pub(super) fn status(app: &App) -> String {
             RhyRow::Vel => "velocity · {D}+←→ change · {D}+↑↓ ×10 · {G} hear it · {BKSP} 100",
             RhyRow::Len => "length, of a whole note · {D}+←→ a 64th · {D}+↑↓ a 16th · {BKSP} a 16th",
             RhyRow::Level => "level · {D}+←→ change · {D}+↑↓ 3 dB · {G} hear it · {BKSP} 0 dB",
+            RhyRow::Follow => return "follow · {D} on / off: while the chain plays, the large bar is the one that sounds · → the bar".into(),
             RhyRow::Ticks => return "ticks a beat, the grid of every bar · {D}+←→ 1–9 (when stopped; hits keep their time) · {BKSP} 4".into(),
         }),
         (Some(RhyZone::Bars), _) => (format!("bar {bar}"), if full { "{G} hear it · {Z} copy it to a free one · {X}+{D} empty it · ← the bar" } else { "" }),

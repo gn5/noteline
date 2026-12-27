@@ -73,6 +73,28 @@ pub struct Popup {
     pub tabs: Vec<String>, pub tab: usize,
 }
 
+/// A setting that picks from a list: its choices, in tabs when it has subgroups (the list only the shown one's).
+fn pick_popup(p: &crate::sound::SoundParam, names: &[&str], v: f32) -> Option<Popup> {
+    // a published delay patch: its delays' times
+    let about = |i: usize| match crate::delays::of(p.key, i) {
+        Some(d) => d.bands.iter().map(|b| format!("{:.0}", b.ms * b.tap / 100.0)).collect::<Vec<_>>().join(" ") + " ms",
+        None => String::new(),
+    };
+    let v = v.round().max(0.0) as usize;
+    // in subgroups: the subgroups as tabs, the list only the shown one's
+    if let Some(g) = p.sub.get(v) {
+        let tabs = p.subs();
+        let idx: Vec<usize> = p.pick_order().into_iter().filter(|i| p.sub.get(*i) == Some(g) && *i < names.len()).collect();
+        return Some(Popup {
+            title: p.label.into(), items: idx.iter().map(|i| (names[*i].to_string(), about(*i))).collect(),
+            cur: idx.iter().position(|i| *i == v).unwrap_or(0),
+            tab: tabs.iter().position(|t| t == g).unwrap_or(0), tabs: tabs.iter().map(|t| t.to_string()).collect(),
+        });
+    }
+    let idx: Vec<usize> = p.pick_order().into_iter().filter(|i| *i < names.len()).collect();
+    Some(Popup { tabs: vec![], tab: 0, title: p.label.into(), items: idx.iter().map(|i| (names[*i].to_string(), about(*i))).collect(), cur: idx.iter().position(|i| *i == v).unwrap_or(0) })
+}
+
 /// The popup for what the cursor is changing (while X is held), if it chooses from a list.
 pub fn popup(app: &App) -> Option<Popup> {
     use crate::app::TrkField;
@@ -134,6 +156,17 @@ pub fn popup(app: &App) -> Option<Popup> {
                     _ => {}
                 }
             }
+            if app.rig_here().is_some_and(|k| app.rigs[k].own.on) && app.snd.plug.is_none() {
+                // the app's own sounds: they are on the page; the phrases have a list, and the settings that pick from one
+                app.snd.param?;
+                let at = app.rig_page.own_at?;
+                if at > 0 {
+                    let p = app.own_param(at)?;
+                    let crate::sound::Fmt::Pick(names) = p.fmt else { return None };
+                    return pick_popup(p, names, app.own_value(p)).map(|q| Popup { title: crate::app::OWN_ROWS[at].1.into(), ..q });
+                }
+                return Some(Popup { tabs: vec![], tab: 0, title: "PHRASE".into(), items: crate::phrase::PHRASES.iter().map(|n| (n.to_string(), String::new())).collect(), cur: app.own_phrase() });
+            }
             let (ch, name, ps) = app.snd_current();
             // (2026-11-27) an Audio Unit effect's row / page: its own lists, never its instrument's
             if let Some(s) = app.snd.plug {
@@ -187,19 +220,7 @@ pub fn popup(app: &App) -> Option<Popup> {
             let p = ps.get(app.snd.param.filter(|_| app.snd.test_at.is_none())?)?;     // (undo can bring back a sound with fewer settings)
             if crate::sound::is_on_switch(p) { return None; }          // two choices: D flips it, no list
             let crate::sound::Fmt::Pick(names) = p.fmt else { return None };
-            let v = crate::sound::value(&app.song, ch, name, p).round().max(0.0) as usize;
-            // in subgroups: the subgroups as tabs, the list only the shown one's
-            if let Some(g) = p.sub.get(v) {
-                let tabs = p.subs();
-                let idx: Vec<usize> = p.pick_order().into_iter().filter(|i| p.sub.get(*i) == Some(g) && *i < names.len()).collect();
-                return Some(Popup {
-                    title: p.label.into(), items: idx.iter().map(|i| (names[*i].to_string(), String::new())).collect(),
-                    cur: idx.iter().position(|i| *i == v).unwrap_or(0),
-                    tab: tabs.iter().position(|t| t == g).unwrap_or(0), tabs: tabs.iter().map(|t| t.to_string()).collect(),
-                });
-            }
-            let idx: Vec<usize> = p.pick_order().into_iter().filter(|i| *i < names.len()).collect();
-            Some(Popup { tabs: vec![], tab: 0, title: p.label.into(), items: idx.iter().map(|i| (names[*i].to_string(), String::new())).collect(), cur: idx.iter().position(|i| *i == v).unwrap_or(0) })
+            pick_popup(p, names, crate::sound::value(&app.song, ch, name, p))
         }
         Focus::Sequence if app.inner.is_some() => {             // RHY: what a hit sounds like, a tab at a time
             let at = app.inner.as_ref().filter(|i| i.row == Some(crate::app::RhyRow::Sound)).map(|_| app.rhythm_hit())?;

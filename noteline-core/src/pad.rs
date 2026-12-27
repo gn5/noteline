@@ -683,6 +683,7 @@ impl App {
     /// The frame timer: a held D-pad repeats. Returns whether it did something (draw).
     pub fn pad_tick(&mut self, now: f64) -> bool { self.side(|a| a.pad_tick_on(now)) }
     fn pad_tick_on(&mut self, now: f64) -> bool {
+        if self.perf_back_held(now) { return true; }
         let Some((b, at)) = self.pad.rep else { return false };
         if now < at { return false; }
         // counted from when it was due, not from the frame that saw it: else each repeat came up to a frame later, and
@@ -702,7 +703,7 @@ impl App {
         self.consume_taps();
         self.release_pad_keys();
         self.pad.down.clear();
-        self.perf.clear();                                   // play mode's A / B / X held: let go too
+        self.perf_keys_up();                                 // play mode's A / B / X held: let go too
         self.pad.view = false; self.pad.rep = None; self.pad.cross = None; self.pad.share = None; self.pad.a_song = None;
     }
 

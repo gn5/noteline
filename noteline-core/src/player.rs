@@ -117,7 +117,9 @@ struct Seg { t: f64, x: f64, sd: f64 }
 /// A note ENTER holds: its column (`usize::MAX`: the SOUNDS page's key), channel and pitch, when its held hit starts,
 /// its id (what it sends is owned by `Own::Hit(id, hit)`) and which hit is the held one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Latch { pub track: usize, pub ch: u8, pub pitch: u8, pub on_at: f64, id: u32, held: u16 }
+pub struct Latch { pub track: usize, pub ch: u8, pub pitch: u8, pub on_at: f64, id: u32, held: u16,
+    /// When it stops by itself (play mode's STOP): its note-off is queued since its key came up (`let_ring`). Infinite: held.
+    until: f64 }
 /// `Latch.track` / `Sounding.track` of a column taken out (`columns_moved`): it belongs to none.
 const GONE: usize = usize::MAX - 1;
 
@@ -222,17 +224,17 @@ pub struct Player {
 }
 
 /// Walk back `steps` 16ths from (slot, t) through the previous slots; stops at the start of the song.
-pub fn walk_back(mut slot: usize, mut t: f64, mut steps: f64, bar: f64) -> (usize, f64, f64) {
+pub fn walk_back(mut slot: usize, mut t: f64, mut steps: f64, bar: impl Fn(usize) -> f64) -> (usize, f64, f64) {
     let mut walked = 0.0;
     while steps > 1e-9 {
         if t >= steps { t -= steps; walked += steps; steps = 0.0; }
         else {
             walked += t; steps -= t;
             if slot == 0 { t = 0.0; break; }
-            slot -= 1; t = bar;
+            slot -= 1; t = bar(slot);
         }
     }
-    if t >= bar - 1e-9 { slot += 1; t = 0.0; }
+    if t >= bar(slot) - 1e-9 { slot += 1; t = 0.0; }
     (slot, t, walked)
 }
 
@@ -335,7 +337,6 @@ impl Player {
     /// Start playback. `cursor_t` is the cursor's time within the current bar (used by BeforeCursor).
     pub fn start(&mut self, song: &Song, slot: usize, cursor_t: Tk, mode: PlayMode, pre_beats: u32, now: f64) {
         let start = slot.min(song.seq.len() - 1);
-        let full = song.bar_end();
         self.play_loop = None; self.pre_steps = 0.0; self.pre_to = None;
         self.may_wait = true;
         self.cue_locks = mode == PlayMode::Locks;
@@ -363,7 +364,7 @@ impl Player {
             }
             PlayMode::BeforeBar | PlayMode::BeforeCursor => {
                 let from = if mode == PlayMode::BeforeCursor { cursor_t } else { 0 };
-                let (ws, wt, walked) = walk_back(start, time_of(from), pre_beats as f64 * 4.0, time_of(full));
+                let (ws, wt, walked) = walk_back(start, time_of(from), pre_beats as f64 * 4.0, |s| time_of(song.slot_end(s)));
                 s = ws; t = key(wt); self.pre_steps = walked;
                 if ws < start { self.pre_to = Some(start); }
             }
@@ -375,7 +376,7 @@ impl Player {
         let locks = mode == PlayMode::Locks;
         if let Some((ls, lt)) = self.lock_start.filter(|l| locks && l.0 < song.seq.len()) {
             // the start lock: exactly there, no pre-roll, no one-bar loop
-            s = ls; t = lt.clamp(0, full - 1); self.pre_steps = 0.0; self.play_loop = None; self.pre_to = None;
+            s = ls; t = lt.clamp(0, song.slot_end(ls) - 1); self.pre_steps = 0.0; self.play_loop = None; self.pre_to = None;
         }
         // the end lock, if it comes after the start in the sequence: loop back to the start from there
         self.lock_loop = self.lock_end.filter(|(es, et)| locks && *es < song.seq.len() && (*es > s || (*es == s && *et > t))).map(|(es, et)| ((s, t), (es, et)));
@@ -394,7 +395,7 @@ impl Player {
         if self.playing { self.stop(now); }                    // a jump: nothing of the old position may still sound
         self.play_loop = None; self.pre_steps = 0.0; self.lock_loop = None; self.pre_to = None;
         self.may_wait = false;                                  // the host's clock moves this run, no cue
-        self.begin(song, slot.min(song.seq.len() - 1), key(t).clamp(0, song.bar_end() - 1), now);
+        self.begin(song, slot.min(song.seq.len() - 1), key(t).clamp(0, song.slot_end(slot.min(song.seq.len() - 1)) - 1), now);
         self.schedule(song, now);
     }
 
@@ -575,7 +576,7 @@ impl Player {
         let mut add = |ch: u8, p: u8, n: i8| { let o = &mut owed[(ch & 15) as usize][(p & 127) as usize]; *o = o.saturating_add(n); };
         for &(ch, p) in self.on_notes.iter().chain(&self.stale_offs) { add(ch, p, 1); }
         for (e, _) in self.pending.iter().filter(|(e, _)| e.is_note()) { add(e.msg[0], e.msg[1], if e.is_on() { 1 } else { -1 }); }
-        for l in &self.latched { add(l.ch, l.pitch, -1); }       // (ENTER's: on until Space)
+        for l in self.latched.iter().filter(|l| l.until.is_infinite()) { add(l.ch, l.pitch, -1); }       // (ENTER's: on until Space; one stopping by itself has its note-off queued)
         for (ch, keys) in owed.iter().enumerate() {
             for (p, n) in keys.iter().enumerate() { for _ in 0..*n { self.pending.push((MidiEvent::off(c, ch as u8, p as u8), Own::Note(f64::NEG_INFINITY))); } }
         }
@@ -707,7 +708,7 @@ impl Player {
         if hits == 1 { self.bends(ch, n, t, t + d, true); }
         self.push(MidiEvent::on(t, ch, pitch as u8, last.max(1)));
         self.own = Own::None;
-        self.latched.push(Latch { track, ch, pitch: pitch as u8, on_at: t, id, held: (hits - 1) as u16 });
+        self.latched.push(Latch { track, ch, pitch: pitch as u8, on_at: t, id, held: (hits - 1) as u16, until: f64::INFINITY });
         self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: n.vel, t0: t, t1: f64::INFINITY, track, ch, at });
     }
     fn latch_id(&mut self) -> u32 { self.latches = self.latches.wrapping_add(1); self.latches }
@@ -719,7 +720,7 @@ impl Player {
         self.own = Own::Hit(id, 0);
         self.push(MidiEvent::on(t, ch & 15, pitch.min(127), vel.clamp(1, 127)));
         self.own = Own::None;
-        self.latched.push(Latch { track: usize::MAX, ch: ch & 15, pitch: pitch.min(127), on_at: t, id, held: 0 });
+        self.latched.push(Latch { track: usize::MAX, ch: ch & 15, pitch: pitch.min(127), on_at: t, id, held: 0, until: f64::INFINITY });
     }
     /// The same key on several channels at once (the SAMPLE page: instruments heard together), let go by `release_key`.
     pub fn latch_keys(&mut self, chs: &[u8], pitch: u8, vel: u8, now: f64) {
@@ -730,7 +731,7 @@ impl Player {
             self.own = Own::Hit(id, 0);
             self.push(MidiEvent::on(t, ch & 15, pitch.min(127), vel.clamp(1, 127)));
             self.own = Own::None;
-            self.latched.push(Latch { track: usize::MAX, ch: ch & 15, pitch: pitch.min(127), on_at: t, id, held: 0 });
+            self.latched.push(Latch { track: usize::MAX, ch: ch & 15, pitch: pitch.min(127), on_at: t, id, held: 0, until: f64::INFINITY });
         }
     }
     pub fn release_key(&mut self, now: f64) { self.release(|l| l.track == usize::MAX, now); }
@@ -738,6 +739,39 @@ impl Player {
     pub fn latch_ids(&self) -> Vec<(u32, usize)> { self.latched.iter().map(|l| (l.id, l.track)).collect() }
     /// Let go of the ENTER notes with these ids (those still held: a column's next note may have stopped one already).
     pub fn release_ids(&mut self, ids: &[u32], now: f64) { if !ids.is_empty() { self.release(|l| ids.contains(&l.id), now); } }
+    /// Play mode's STOP: the key of these ENTER notes came up at `now`: each stops `secs` later (counted from its strike if
+    /// that is still to come, a rolled chord's), unless something lets it go sooner. A retrigger's hits due past it aren't struck.
+    pub fn let_ring(&mut self, ids: &[u32], secs: f64, now: f64) {
+        for i in (0..self.latched.len()).rev() {
+            let l = &self.latched[i];
+            if !ids.contains(&l.id) || l.until.is_finite() { continue; }
+            let (id, held, ch, pitch, on_at, track) = (l.id, l.held, l.ch, l.pitch, l.on_at, l.track);
+            let at = if held == 0 { now.max(on_at) } else { now } + secs;
+            let mine = |o: &Own, h: u16| matches!(o, Own::Hit(i, k) if *i == id && *k == h);
+            let same = |s: &Sounding| s.track == track && s.ch == ch && s.midi == pitch as i32;
+            if on_at < at {
+                self.pending.retain(|(e, o)| !(mine(o, held) && e.msg[0] & 0xF0 == 0xE0 && e.t >= at));   // (a bend's ramp past it)
+                self.own = Own::Hit(id, held);
+                let off = at.max(on_at + 0.001);
+                self.push(MidiEvent::off(off, ch, pitch));
+                if self.bent & (1 << (ch & 15)) != 0 { self.push(MidiEvent::bend(off, ch, 0.0)); }
+                self.own = Own::None;
+                self.latched[i].until = off;
+                for s in &mut self.sounding { if same(s) && s.t1.is_infinite() { s.t1 = off; } }
+                continue;
+            }
+            // a retrigger stopped before its last hit: the ones due past it go, and the last one left is the one it holds,
+            // up to its own note-off
+            let late: Vec<u16> = self.pending.iter().filter_map(|(e, o)| match o { Own::Hit(i, h) if *i == id && e.is_on() && e.t >= at => Some(*h), _ => None }).collect();
+            self.pending.retain(|(_, o)| !late.iter().any(|h| mine(o, *h)));
+            self.sounding.retain(|s| !(same(s) && s.t0 >= at));
+            let left = self.pending.iter().filter_map(|(e, o)| match o { Own::Hit(i, h) if *i == id && e.is_note() && !e.is_on() => Some((*h, e.t)), _ => None }).max_by_key(|x| x.0);
+            let Some((h, off)) = left else { self.latched.remove(i); continue };
+            let on = self.pending.iter().find(|(e, o)| mine(o, h) && e.is_on()).map_or(f64::NEG_INFINITY, |(e, _)| e.t);
+            let l = &mut self.latched[i];
+            (l.held, l.on_at, l.until) = (h, on, off);
+        }
+    }
     /// Space: note-offs for every latched note. False if none was held.
     pub fn release_latched(&mut self, now: f64) -> bool {
         let any = !self.latched.is_empty();
@@ -762,10 +796,12 @@ impl Player {
             let unstarted: Vec<u16> = self.pending.iter().filter_map(|(e, o)| match o { Own::Hit(id, h) if *id == l.id && e.is_on() && later(e) => Some(*h), _ => None }).collect();
             self.pending.retain(|(_, o)| !matches!(o, Own::Hit(id, h) if *id == l.id && unstarted.contains(h)));
             self.sounding.retain(|s| !(s.track == l.track && s.ch == l.ch && s.midi == l.pitch as i32 && s.t0 > now));
+            // (the note-off of one stopping by itself: now instead)
+            if l.until.is_finite() { self.pending.retain(|(e, o)| !(matches!(o, Own::Hit(id, h) if *id == l.id && *h == l.held) && e.is_note() && !e.is_on())); }
             // the held one, started: off now (never before its own note-on: an ENTER and a Space a millisecond apart
             // would leave it on)
             if !unstarted.contains(&l.held) { self.push(MidiEvent::off((now + 0.004).max(l.on_at + 0.001), l.ch, l.pitch)); }
-            for s in &mut self.sounding { if s.track == l.track && s.ch == l.ch && s.midi == l.pitch as i32 && s.t1.is_infinite() { s.t1 = now; } }
+            for s in &mut self.sounding { if s.track == l.track && s.ch == l.ch && s.midi == l.pitch as i32 && (s.t1.is_infinite() || s.t1 == l.until) { s.t1 = s.t1.min(now); } }
         }
     }
 
@@ -865,10 +901,10 @@ impl Player {
 
     /// The run's bars up to run position `to`: each one follows the last (the loop, the end lock's jump back).
     fn extend_bars(&mut self, song: &Song, to: f64) {
-        let full = song.bar_end();
         while time_of(self.next.2) <= to && self.bars.len() < 4096 {
             let (mut slot, from, at, n) = self.next;
             if slot >= song.seq.len() { slot = 0; }
+            let full = song.slot_end(slot);
             let from = from.clamp(0, full - 1);
             if self.until.is_some_and(|u| self.time_at(time_of(at - from)) >= u - 1e-9) { break; }
             if self.until_x.is_some_and(|u| time_of(at - from) >= u - 1e-9) { break; }
@@ -968,7 +1004,7 @@ impl Player {
             if let Some(cc) = tr.and_then(|t| t.cc()) {
                 // a CC column: the curve, sampled every 1/4 of a 16th, sent when the value changes
                 let ch = tr.map_or(0, |t| t.ch);
-                for i in 0..(song.bar_steps() * CC_RES) {
+                for i in 0..((b.full / TK) as usize * CC_RES) {
                     let at = i as f64 / CC_RES as f64;
                     let k = key(at);
                     if k < b.from || k >= b.end || !inside(time_of(b.pos(k))) { continue; }
@@ -1100,6 +1136,7 @@ impl Player {
         // dropped (it belonged to the earlier note and would cut this one short). The key sounds until
         // the last of them ends.
         for (e, _) in self.pending.drain(..n) { due_of(e, &mut self.on_notes, &mut self.stale_offs, due); }
+        self.latched.retain(|l| l.until > until);              // those that stopped by themselves: their note-off just went out
         self.drained = self.drained.max(until);
         // kept until its glow has faded on screen (the screen shows what is heard: `until` is the output's latency ahead)
         self.sounding.retain(|s| s.t1 + 0.35 + self.lead >= until);

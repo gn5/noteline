@@ -159,12 +159,12 @@ impl Ctx {
     }
     fn key_up(&mut self, k: Key) {
         self.down.retain(|d| *d != k);
-        self.host.with_app(&mut |a, _| a.key_up(k));
+        self.host.with_app(&mut |a, now| a.key_up_at(k, now));
         self.host.after_key();
     }
     fn release_all(&mut self) {
         let keys: Vec<Key> = std::mem::take(&mut self.down);
-        self.host.with_app(&mut |a, _| { a.release_keys(&keys); a.pad_release_all(); });
+        self.host.with_app(&mut |a, now| { a.came_up(now); a.release_keys(&keys); a.pad_release_all(); });
     }
 }
 

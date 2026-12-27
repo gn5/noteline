@@ -37,10 +37,10 @@ const CH: u8 = 9;
 
 /// The page's settings, left of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RhyRow { On, Sound, Note, Vel, Len, Level, Ticks }
+pub enum RhyRow { On, Sound, Note, Vel, Len, Level, Ticks, Follow }
 
 impl RhyRow {
-    pub fn label(self) -> &'static str { match self { RhyRow::On => "ON", RhyRow::Sound => "SOUND", RhyRow::Note => "NOTE", RhyRow::Vel => "VEL", RhyRow::Len => "LENGTH", RhyRow::Level => "LEVEL", RhyRow::Ticks => "TICKS" } }
+    pub fn label(self) -> &'static str { match self { RhyRow::On => "ON", RhyRow::Sound => "SOUND", RhyRow::Note => "NOTE", RhyRow::Vel => "VEL", RhyRow::Len => "LENGTH", RhyRow::Level => "LEVEL", RhyRow::Ticks => "TICKS", RhyRow::Follow => "FOLLOW" } }
 }
 
 /// The part of the page the cursor is in.
@@ -67,6 +67,10 @@ const LEN_STEP: f64 = 1.5625;
 pub struct Inner {
     /// the chain picked plays with the song
     pub on: bool,
+    /// FOLLOW: while the chain plays, the large bar is the one that sounds
+    pub follow: bool,
+    /// that bar, as `rhythm_follow` last found it (None: not following, or nothing of this page plays)
+    at: Option<usize>,
     /// the chain picked (of all pages), the one last picked on each page (counted there), and the step the cursor was last on in
     /// each chain (its length: the "+")
     pub chain: usize,
@@ -288,7 +292,7 @@ impl App {
         if want {                                              // notes a key holds here: let go (its key-up comes there)
             if self.snd.note.take().is_some() { self.player.release_key(now); }
             self.rig_hear_off();
-            self.perf.clear();
+            self.perf_keys_up();
         }
         self.edit_group = None;
         let Some(r) = self.rhythm.as_deref_mut() else { return };
@@ -340,6 +344,31 @@ impl App {
     pub(super) fn program_slot(&self) -> Option<usize> {
         let i = self.inner.as_ref()?;
         Some(if self.seq_cur < PROGRAMS { self.seq_cur } else { self.song.seq.get(self.seq_cur).copied().filter(|p| *p < PROGRAMS).unwrap_or(i.program) })
+    }
+    /// The bar shown large: the one that plays while FOLLOW is on, else the cursor's.
+    pub fn rhythm_bar(&self) -> usize { self.inner.as_ref().and_then(|i| i.at).unwrap_or(self.view_slot()) }
+    /// Once a frame: with FOLLOW on, the bar the chain plays is the one shown, and the cursor goes along, as on the pattern. On the
+    /// chains and the small bars the cursor stays (it says which step or bar the keys mean), only what is shown large turns. A chain
+    /// of another page still playing out its bar isn't followed: the page would turn back.
+    pub(super) fn rhythm_follow(&mut self, now: f64) {
+        let Some(r) = self.rhythm.as_deref_mut() else { return };
+        let page = r.rhythm_page();
+        let playing = r.player.place(now).and_then(|(s, _)| r.song.seq.get(s).copied()).filter(|p| *p < PROGRAMS && p / PAGE_BARS == page);
+        let on_bar = !matches!(r.rhythm_zone(), Some(RhyZone::Chains | RhyZone::Bars));
+        let Some(i) = r.inner.as_mut() else { return };
+        i.at = playing.filter(|_| i.follow);
+        let Some(p) = i.at.filter(|p| on_bar && *p != r.seq_cur) else { return };
+        i.program = p;
+        r.seq_cur = p; r.last_slot = p;
+        r.pat_anchor = None; r.fx_map = None;
+        r.clamp_row();
+        if r.cur_fx.is_some_and(|k| k >= r.fx_slots()) { r.cur_fx = None; }
+    }
+    fn toggle_follow(&mut self) {
+        let now = self.last_key_at;
+        let Some(i) = self.inner.as_mut() else { return };
+        i.follow = !i.follow;
+        self.ms_msg = Some((now, if i.follow { "follow on: the large bar is the one that plays" } else { "follow off: the large bar is the cursor's" }.to_string()));
     }
     /// The part of the page the cursor is in (None: not the page's app).
     pub fn rhythm_zone(&self) -> Option<RhyZone> {
@@ -455,8 +484,8 @@ impl App {
 
     /// The settings this build has.
     pub fn rhythm_rows(&self) -> &'static [RhyRow] {
-        if self.shell.sound_on { &[RhyRow::On, RhyRow::Sound, RhyRow::Note, RhyRow::Vel, RhyRow::Len, RhyRow::Level, RhyRow::Ticks] }
-        else { &[RhyRow::On, RhyRow::Note, RhyRow::Vel, RhyRow::Len, RhyRow::Ticks] }
+        if self.shell.sound_on { &[RhyRow::On, RhyRow::Sound, RhyRow::Note, RhyRow::Vel, RhyRow::Len, RhyRow::Level, RhyRow::Ticks, RhyRow::Follow] }
+        else { &[RhyRow::On, RhyRow::Note, RhyRow::Vel, RhyRow::Len, RhyRow::Ticks, RhyRow::Follow] }
     }
     /// The sound picked: its place in `HITS`.
     pub fn rhythm_hit(&self) -> usize { hit_sound(&self.song) }
@@ -464,7 +493,7 @@ impl App {
     pub fn rhythm_show(&self, r: RhyRow) -> String {
         let h = hit_note(&self.song);
         match r {
-            RhyRow::On => String::new(),
+            RhyRow::On | RhyRow::Follow => String::new(),
             RhyRow::Sound => HITS[self.rhythm_hit()].1.into(),
             RhyRow::Note => note_name(h.midi),
             RhyRow::Vel => h.vel.to_string(),
@@ -495,6 +524,7 @@ impl App {
         let d = |small: i32, big: i32| if dx != 0 { dx * small } else { -dy * big };
         match r {
             RhyRow::On => { if !repeat { self.toggle_rhythm(now); } return; }
+            RhyRow::Follow => { if !repeat { self.toggle_follow(); } return; }
             RhyRow::Sound => {
                 let at = self.rhythm_hit();
                 // ↑↓ the next one; ←→ the next tab's first
@@ -530,6 +560,7 @@ impl App {
         let now = self.last_key_at;
         match r {
             RhyRow::On => return,
+            RhyRow::Follow => { if let Some(i) = self.inner.as_mut() { i.follow = false; } return; }
             RhyRow::Sound => { set_hit(&mut self.song, "sound", 0.0, 0.0); self.song.sound_set.remove(&(CH, "hit.note".into())); }
             RhyRow::Note => { self.song.sound_set.remove(&(CH, "hit.note".into())); }
             RhyRow::Vel => self.song.tracks[0].vel = 100,
@@ -575,9 +606,9 @@ impl App {
             _ => {}
         }
     }
-    /// Edit tapped on a setting: ON flips.
+    /// Edit tapped on a setting: ON and FOLLOW flip.
     pub(super) fn setting_tap(&mut self, now: f64) {
-        if self.inner.as_ref().is_some_and(|i| i.row == Some(RhyRow::On)) { self.toggle_rhythm(now); }
+        match self.inner.as_ref().and_then(|i| i.row) { Some(RhyRow::On) => self.toggle_rhythm(now), Some(RhyRow::Follow) => self.toggle_follow(), _ => {} }
     }
     /// The list of pages: ↑↓ another one, → (or edit) its chains, ← the bar.
     fn pages_key(&mut self, k: Act, repeat: bool) {
@@ -747,13 +778,13 @@ impl App {
     // ----- kept with the session (and in the plugin's state), never in a song -----
 
     /// The page, quick to take (its text is made later, off the app's lock: `RhythmSave::lines`).
-    pub fn rhythm_save(&self) -> Option<RhythmSave> { let r = self.rhythm.as_deref()?; let i = r.inner.as_ref()?; Some(RhythmSave { on: i.on, chain: i.chain, song: r.song.clone() }) }
+    pub fn rhythm_save(&self) -> Option<RhythmSave> { let r = self.rhythm.as_deref()?; let i = r.inner.as_ref()?; Some(RhythmSave { on: i.on, follow: i.follow, chain: i.chain, song: r.song.clone() }) }
     /// A session's place in it: whether it plays along, and the chain (its bars and chains are the same in every session).
     pub(super) fn rhythm_place(&mut self, text: &str) {
         let chain = text.lines().take_while(|l| *l != "song").find_map(|l| l.strip_prefix("rhychain ")).and_then(|n| n.trim().parse::<usize>().ok());
         let (Some(chain), Some(r)) = (chain, self.rhythm.as_deref_mut()) else { return };
         r.pick_chain(chain);
-        if let Some(i) = r.inner.as_mut() { i.on = text.lines().take_while(|l| *l != "song").any(|l| l == "rhyon 1"); }
+        if let Some(i) = r.inner.as_mut() { i.on = text.lines().take_while(|l| *l != "song").any(|l| l == "rhyon 1"); i.follow = text.lines().take_while(|l| *l != "song").any(|l| l == FOLLOW_LINE); }
     }
     /// The page back from `lines` (lines that aren't its own are skipped; none, or unreadable: it stays as it is).
     pub fn rhythm_restore(&mut self, text: &str, now: f64) {
@@ -765,7 +796,7 @@ impl App {
         r.undo.clear(); r.redo.clear(); r.edit_group = None;
         r.pat_anchor = None; r.seq_anchor = None; r.cur_fx = None; r.fx_map = None;
         let chain = text.lines().find_map(|l| l.strip_prefix("rhychain ")).and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(0).min(CHAINS - 1);
-        let mut i = Inner { on: text.lines().any(|l| l == "rhyon 1"), ..Inner::default() };
+        let mut i = Inner { on: text.lines().any(|l| l == "rhyon 1"), follow: text.lines().any(|l| l == FOLLOW_LINE), ..Inner::default() };
         i.pick(chain);
         r.inner = Some(i);
         let first = page_bar(chain / PAGE_CHAINS, 0);
@@ -778,16 +809,18 @@ impl App {
 }
 
 const RHY_LINE: &str = "rhy ";
+/// Written only while FOLLOW is on.
+const FOLLOW_LINE: &str = "rhyfollow 1";
 
 /// The RHY page to write.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RhythmSave { on: bool, chain: usize, song: Song }
+pub struct RhythmSave { on: bool, follow: bool, chain: usize, song: Song }
 impl RhythmSave {
-    /// Whether it is on and on which chain.
-    pub(super) fn place(&self) -> String { format!("rhyon {}\nrhychain {}\n", self.on as u8, self.chain) }
+    /// Whether it is on, on which chain, and FOLLOW.
+    pub(super) fn place(&self) -> String { format!("rhyon {}\nrhychain {}\n{}", self.on as u8, self.chain, if self.follow { format!("{FOLLOW_LINE}\n") } else { String::new() }) }
     /// Its song's text, each line after "rhy ", and whether it is on and on which chain.
     pub fn lines(&self) -> String {
-        let mut s = format!("rhyon {}\nrhychain {}\n", self.on as u8, self.chain);
+        let mut s = self.place();
         for l in self.song.to_text().lines() { s += RHY_LINE; s += l; s.push('\n'); }
         s
     }

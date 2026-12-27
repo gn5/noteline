@@ -29,11 +29,11 @@ impl App {
         s += &format!("dir {}\n", self.files.dir.display());
         s += &format!("dirty {}\n", self.files.dirty as u8);
         s += &format!("cursor {} {} {} {} {} {}\n", self.cur_v, self.cur_s(), self.view_slot(), self.view, area, self.trk.cur);
-        s += &format!("view {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", self.seam as u8, self.follow as u8, mode, self.pre_beats,
+        s += &format!("view {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", self.seam as u8, self.follow as u8, mode, self.pre_beats,
                       if self.files.sort == Sort::Name { 1 } else { 0 }, self.paper as u8,
                       Layout::ALL.iter().position(|l| *l == self.layout).unwrap_or(0),
                       Advance::ALL.iter().position(|a| *a == self.advance).unwrap_or(0),
-                      Audition::ALL.iter().position(|a| *a == self.listen).unwrap_or(0), self.live_pad().step_on as u8, self.live_pad().step(), self.tick_exact as u8, self.perform as u8, self.names as u8, self.score as u8, self.score_written as u8, self.player.hold as u8, self.player.cue.on() as u8);
+                      Audition::ALL.iter().position(|a| *a == self.listen).unwrap_or(0), self.live_pad().step_on as u8, self.live_pad().step(), self.tick_exact as u8, self.perform as u8, self.names as u8, self.score as u8, self.score_written as u8, self.player.hold as u8, self.player.cue.on() as u8, self.ring);
         let lk = |l: Option<(usize, Tk)>| l.map_or("- -".to_string(), |(s, t)| format!("{s} {}", time_of(t)));
         s += &format!("locks {} {}\n", lk(self.player.lock_start), lk(self.player.lock_end));
         // the SOUNDS page's test notes: channel, pitch (- auto), velocity
@@ -126,9 +126,8 @@ impl App {
         }
         self.load_song(song, now);
         self.rhythm_restore(head, now);
-        let end = self.song.bar_end();
         let len = self.song.seq.len();
-        let ok = |l: &(usize, Tk)| l.0 < len && l.1 < end;
+        let ok = |l: &(usize, Tk)| l.0 < len && l.1 < self.song.slot_end(l.0);
         (self.player.lock_start, self.player.lock_end) = (locks.0.filter(ok), locks.1.filter(ok));
         self.snd.test = test;
         self.snd.from_pattern = from_pattern;
@@ -174,6 +173,7 @@ impl App {
             self.score_written = view.get(15) == Some(&1);
             self.player.hold = view.get(16) == Some(&1);
             self.player.cue.set_on(view.get(17) == Some(&1));
+            self.ring = view.get(18).copied().filter(|r| *r < RING.len()).unwrap_or(0);
             self.seam = seam == 1; self.follow = follow == 1;
             self.play_mode = PlayMode::SAVED[mode.min(PlayMode::SAVED.len() - 1)];
             self.locks_settled();                                // "locks" with its locks gone: bar start

@@ -1,6 +1,6 @@
 [package]
 name = "noteline-vst3"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "The tracker as a VST3 plugin: same screen and keys, MIDI out, tempo and transport from the host. No dependencies besides noteline-core (the VST3 interfaces are written by hand)."
 license = "MIT"

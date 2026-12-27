@@ -12,7 +12,8 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use noteline_core::rig::{rig_ch, rig_of, Gains, RigIn, KINDS, RIGS};
+use noteline_core::aufx;
+use noteline_core::rig::{rig_ch, rig_of, Gains, RigIn, StepBack, KINDS, RIGS};
 use noteline_core::model::Plug;
 use noteline_core::sound::{AuInfo, AuLive, AuParam, AU_SLOTS};
 use noteline_core::App;
@@ -414,7 +415,12 @@ pub struct Chain { units: Vec<Unit>, spec: Vec<Plug>, bufs: [Vec<f32>; 4], time:
     live: [([f32; 2], u64); AU_SLOTS], sr: f64,
     /// into the effects, left, right as the last block left them then how much goes through the main mixer and into its reverb, as the
     /// last block left them (a rig: they glide to a new value over a block)
-    gain: Option<Gains> }
+    gain: Option<Gains>,
+    /// the app's own sound played in the instrument's place, the last block
+    past: bool,
+    /// FX STEP BACK: from the notes, over the piece being played; per plugin its MIX (a setting's id, `aufx::dry_at`) and how much dry
+    /// sound that let through last
+    step: StepBack, down: Vec<f32>, mix: Vec<Option<(u32, f32)>> }
 unsafe impl Send for Chain {}
 
 impl Chain {
@@ -429,7 +435,13 @@ impl Chain {
             units.push(u);
         }
         let b = || vec![0.0f32; MAX_FRAMES as usize];
-        Ok(Chain { units, spec: spec.to_vec(), bufs: [b(), b(), b(), b()], time: 0.0, insert: !spec[0].is_instrument(), live: [([0.0; 2], u64::MAX / 2); AU_SLOTS], sr, gain: None })
+        let mix = units.iter().zip(spec).map(|(u, p)| { let d = aufx::dry_at(&p.id, 0.0)?; u.params.iter().find(|q| q.name.eq_ignore_ascii_case("mix")).map(|q| (q.id, d)) }).collect();
+        Ok(Chain { units, spec: spec.to_vec(), bufs: [b(), b(), b(), b()], time: 0.0, insert: !spec[0].is_instrument(), live: [([0.0; 2], u64::MAX / 2); AU_SLOTS], sr, gain: None, past: false, step: StepBack::default(), down: b(), mix })
+    }
+    /// No plugins at all: what the app's own sound goes through on a rig without effects.
+    fn bare(sr: f64) -> Chain {
+        let b = || vec![0.0f32; MAX_FRAMES as usize];
+        Chain { units: vec![], spec: vec![], bufs: [b(), b(), b(), b()], time: 0.0, insert: true, live: [([0.0; 2], u64::MAX / 2); AU_SLOTS], sr, gain: None, past: false, step: StepBack::default(), down: b(), mix: vec![] }
     }
 
     /// One block: the MIDI into the instrument (each at its frame), the chain played, added into l / r.
@@ -438,42 +450,65 @@ impl Chain {
     /// `base`: where l / r start in the block (a block longer than MAX_FRAMES goes in pieces): only the events in this piece.
     /// `rig`: a rig's gains, and where its sound goes (None: a song's channel, added into l / r as its plugins play it).
     /// `live`: the app's readings of each effect's levels (`as_ch`: the channel they go by there).
+    /// `own`: the app's own sound of this piece, in the instrument's place (it gets no messages then).
     #[allow(clippy::too_many_arguments)]
-    unsafe fn render(&mut self, ch: u8, evs: &[(usize, [u8; 3])], base: usize, l: &mut [f32], r: &mut [f32], rig: Option<(Gains, [&mut [f32]; 4])>, live: Option<&AuLive>, as_ch: u8) -> f32 {
+    unsafe fn render(&mut self, ch: u8, evs: &[(usize, [u8; 3])], base: usize, l: &mut [f32], r: &mut [f32], rig: Option<(Gains, [&mut [f32]; 4])>, live: Option<&AuLive>, as_ch: u8, own: Option<(&[f32], &[f32])>) -> f32 {
         let n = l.len().min(MAX_FRAMES as usize);
         let (gain, out) = match rig { Some((g, o)) => (Some(g), Some(o)), None => (None, None) };
         let from = self.gain.or(gain);
         self.gain = gain;
         // from the last block's to this one's, sample by sample: no click
         let ramp = |k: usize, i: usize| match (from, gain) { (Some(f), Some(g)) => f[k] + (g[k] - f[k]) * ((i + 1) as f32 / n as f32), _ => 1.0 };
-        for (at, m) in evs.iter().filter(|(at, m)| m[0] & 15 == ch && *at >= base && *at < base + n) { MusicDeviceMIDIEvent(self.units[0].au, m[0] as u32, m[1] as u32, m[2] as u32, (*at - base) as u32); }
+        let inst = !self.insert;                             // (its first is an instrument)
+        // its keys come up as the app's own sound takes its place: none waits there for the way back
+        if own.is_some() && !self.past && inst { for k in 0..128 { MusicDeviceMIDIEvent(self.units[0].au, 0x80 | ch as u32, k, 0, 0); } }
+        self.past = own.is_some();
+        if own.is_none() { for (at, m) in evs.iter().filter(|(at, m)| m[0] & 15 == ch && *at >= base && *at < base + n) { MusicDeviceMIDIEvent(self.units[0].au, m[0] as u32, m[1] as u32, m[2] as u32, (*at - base) as u32); } }
         let ts = TimeStamp { sample_time: self.time, flags: 1, ..TimeStamp::default() };
         self.time += n as f64;
         let [a_l, a_r, b_l, b_r] = &mut self.bufs;
         let (mut cur_l, mut cur_r, mut nxt_l, mut nxt_r) = (a_l.as_mut_ptr(), a_r.as_mut_ptr(), b_l.as_mut_ptr(), b_r.as_mut_ptr());
         let (fall, rate) = (10f32.powf(-(n as f32 / self.sr as f32)), self.sr);
+        if let Some((ol, or)) = own {
+            for k in 0..n { let g = ramp(0, k); *cur_l.add(k) = ol[k] * g; *cur_r.add(k) = or[k] * g; }
+        }
+        if gain.is_some() { self.step.run(evs, base, &mut self.down[..n], self.sr as f32); }
+        let duck = gain.map_or(0.0, |g| g[5]).max(from.map_or(0.0, |g| g[5]));
         for (i, u) in self.units.iter_mut().enumerate() {
-            if i > 0 && self.spec.get(i).is_some_and(|p| p.bypass) {            // switched off: the sound goes past it
+            let fx = i > 0 || !inst;
+            if !fx && own.is_some() { continue; }
+            if fx && self.spec.get(i).is_some_and(|p| p.bypass) {            // switched off: the sound goes past it
                 if let Some(s) = self.live.get_mut(i) { s.0 = [0.0; 2]; if let Some(lv) = live { lv.set(as_ch, i, [0.0, 0.0, s.1 as f32 / rate as f32]); } }
                 continue;
             }
-            let pin = if i > 0 { level(cur_l, cur_r, n) } else { 0.0 };
-            let (out_l, out_r) = if i == 0 { (cur_l, cur_r) } else { (nxt_l, nxt_r) };
-            if i > 0 { u.src.l = cur_l; u.src.r = cur_r; }
+            let pin = if fx { level(cur_l, cur_r, n) } else { 0.0 };
+            let (out_l, out_r) = if fx { (nxt_l, nxt_r) } else { (cur_l, cur_r) };
+            if fx { u.src.l = cur_l; u.src.r = cur_r; }
             let mut list = BufferList { count: 2, buffers: [
                 Buffer { channels: 1, bytes: (n * 4) as u32, data: out_l as *mut c_void },
                 Buffer { channels: 1, bytes: (n * 4) as u32, data: out_r as *mut c_void } ] };
             let mut flags = 0u32;
             if AudioUnitRender(u.au, &mut flags, &ts, 0, n as u32, &mut list) != 0 {
-                if i == 0 { return 0.0; }                   // the instrument failed: nothing this block
+                if !fx { return 0.0; }                      // the instrument failed: nothing this block
                 continue;                                   // an effect failed: past it
             }
             // the unit may hand back its own buffers
             let (pl, pr) = (list.buffers[0].data as *const f32, list.buffers[1].data as *const f32);
             if !std::ptr::eq(pl, out_l) { std::ptr::copy_nonoverlapping(pl, out_l, n); }
             if !std::ptr::eq(pr, out_r) { std::ptr::copy_nonoverlapping(pr, out_r, n); }
-            if i > 0 {
+            if fx {
                 std::mem::swap(&mut cur_l, &mut nxt_l); std::mem::swap(&mut cur_r, &mut nxt_r);
+                // FX STEP BACK: what isn't the note as it went in, turned down
+                if let (Some(Some((id, was))), true) = (self.mix.get_mut(i), duck > 0.0) {
+                    let mut m = 0.0f32;
+                    AudioUnitGetParameter(u.au, *id, GLOBAL, 0, &mut m);
+                    let (a, b) = (*was, aufx::dry_at(&self.spec[i].id, m).unwrap_or(1.0));
+                    *was = b;
+                    for (k, down) in self.down[..n].iter().enumerate() {
+                        let (d, g) = (a + (b - a) * ((k + 1) as f32 / n as f32), down * ramp(5, k));
+                        for (y, x) in [(cur_l, nxt_l), (cur_r, nxt_r)] { let (y, x) = (y.add(k), *x.add(k)); *y -= g * (*y - d * x); }
+                    }
+                }
                 if let Some(s) = self.live.get_mut(i) { meter_fx(s, pin, level(cur_l, cur_r, n), fall, n, rate, live, as_ch, i); }
             }
             else if gain.is_some() { for k in 0..n { let g = ramp(0, k); *cur_l.add(k) *= g; *cur_r.add(k) *= g; } }
@@ -539,6 +574,8 @@ pub struct Rack { chains: BTreeMap<u8, Chain>, pub chs: Arc<AtomicU16>,
     pub meters: Option<noteline_core::sound::Meters>,
     /// The rigs' levels as their meters hold them
     rig_peak: [f32; RIGS],
+    /// What the app's own sound goes through while a rig has no plugins loaded
+    bare: Option<Chain>,
     /// Bumped each time a chain is put in or taken out (a plugin window checks it without looking further).
     pub gen: Arc<std::sync::atomic::AtomicU64> }
 
@@ -554,6 +591,9 @@ impl Rack {
         Some((c.units.get(slot)?.r.clone(), c.spec.get(slot)?.id.clone()))
     }
 
+    /// Ready for the app's own sound on a rig with nothing else (nothing is allocated later).
+    pub fn room(&mut self, sr: f64) { self.bare = Some(Chain::bare(sr)); }
+
     /// Count a block (the SOUNDS page animates an effect's drawing only while blocks come).
     pub fn tick(&self) { if let Some(m) = &self.meters { m.au.blocks.fetch_add(1, Ordering::Relaxed); } }
 
@@ -566,24 +606,27 @@ impl Rack {
             let p = &mut peaks[(*ch & 15) as usize];
             for base in (0..n).step_by(step) {               // a block longer than the units take: in pieces
                 let e = (base + step).min(n);
-                *p = p.max(unsafe { chain.render(*ch, evs, base, &mut l[base..e], &mut r[base..e], None, live, *ch) });
+                *p = p.max(unsafe { chain.render(*ch, evs, base, &mut l[base..e], &mut r[base..e], None, live, *ch, None) });
             }
         }
         peaks
     }
 
     /// Rig `k` plays its messages (all on channel 1) with its own gains, into l / r (the main mix), `bus` (the main reverb's
-    /// left and right, then past it), and its meter shows it. No allocation: the audio thread.
-    pub fn render_rig(&mut self, k: usize, evs: &[(usize, [u8; 3])], gain: Gains, l: &mut [f32], r: &mut [f32], bus: &mut [Vec<f32>; 4]) {
+    /// left and right, then past it), and its meter shows it. `own`: the app's own sound in the instrument's place
+    /// (`noteline_synth::Blown`). No allocation: the audio thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_rig(&mut self, k: usize, evs: &[(usize, [u8; 3])], gain: Gains, l: &mut [f32], r: &mut [f32], bus: &mut [Vec<f32>; 4], own: Option<(&[f32], &[f32])>) {
         let (n, step) = (l.len().min(r.len()), MAX_FRAMES as usize);
         let mut peak = 0.0f32;
         let live = self.meters.as_ref().map(|m| &m.au);
         let held = &mut self.rig_peak[k];
-        if let Some(chain) = self.chains.get_mut(&rig_ch(k)).filter(|c| !c.insert) {
+        let chain = match self.chains.get_mut(&rig_ch(k)) { Some(c) if own.is_some() || !c.insert => Some(c), _ => self.bare.as_mut().filter(|_| own.is_some()) };
+        if let Some(chain) = chain {
             for base in (0..n).step_by(step) {
                 let e = (base + step).min(n);
                 let out = bus.each_mut().map(|b| &mut b[base..e]);
-                peak = peak.max(unsafe { chain.render(0, evs, base, &mut l[base..e], &mut r[base..e], Some((gain, out)), live, rig_ch(k)) });
+                peak = peak.max(unsafe { chain.render(0, evs, base, &mut l[base..e], &mut r[base..e], Some((gain, out)), live, rig_ch(k), own.map(|(a, b)| (&a[base..e], &b[base..e]))) });
             }
             *held *= 10f32.powf(-(n as f32 / chain.sr as f32));          // falls 20 dB a second, as the engine's meters
         } else { *held = 0.0; }
@@ -895,7 +938,14 @@ pub fn rig_check() {
     let Some(kind) = KINDS.iter().find(|k| k.name.eq_ignore_ascii_case(&want)).or(KINDS.first()) else { return };
     let k = KINDS.iter().position(|x| x.name == kind.name).unwrap_or(0);
     let text = std::fs::read_to_string(noteline_core::library::default_root().join(kind.file)).unwrap_or_default();
-    let Some(rig) = noteline_core::rig::Rig::from_text(&text).filter(|r| r.has_instrument()) else { eprintln!("no instrument on {}", kind.page); return };
+    let Some(mut rig) = noteline_core::rig::Rig::from_text(&text).filter(|r| r.has_instrument()) else { eprintln!("no instrument on {}", kind.page); return };
+    if std::env::var("NOTELINE_AU_DRY").is_ok() { rig.chain.truncate(1); }     // the instrument alone
+    // NOTELINE_AU_DUCK=80: FX STEP BACK
+    if let Some(v) = std::env::var("NOTELINE_AU_DUCK").ok().and_then(|v| v.parse().ok()) { rig.set("duck", v); }
+    // NOTELINE_AU_SET="Mix=0.2 LowCut=0.1": settings of the last effect tried on top
+    if let (Ok(set), Some(p)) = (std::env::var("NOTELINE_AU_SET"), rig.chain.last_mut()) {
+        for (k, v) in set.split_whitespace().filter_map(|x| x.split_once('=')) { if let Ok(v) = v.parse() { p.params.retain(|q| q.0 != k); p.params.push((k.into(), v)); } }
+    }
     let (sr, block) = (48000.0, 256usize);
     let chain = match Chain::build(&rig.chain, sr) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return } };
     for (u, p) in chain.units.iter().zip(&chain.spec) {
@@ -904,20 +954,60 @@ pub fn rig_check() {
         if !p.is_instrument() { for (q, v) in u.params.iter().zip(unsafe { u.values() }) { println!("  {:<16} {v:.4}", q.name); } }
     }
     let said: Vec<Vec<f32>> = chain.units.iter().map(|u| unsafe { u.values() }).collect();
+    // NOTELINE_AU_OWN=<a sound's name>: one of the app's own in the instrument's place, through the same effects
+    let mut own = noteline_synth::Blown::new(sr as f32, block);
+    if let Ok(name) = std::env::var("NOTELINE_AU_OWN") {
+        let mut a = noteline_core::app::App::new(noteline_core::model::Song::demo());
+        a.shell.sound_params = noteline_synth::params;
+        rig.own.on = true;
+        a.set_rigs([rig.clone(), Default::default()]);
+        let Some(at) = a.own_columns().into_iter().flat_map(|c| c.1).find(|i| { a.rigs[0].own.preset = *i; a.own_name().trim_end_matches(" *").eq_ignore_ascii_case(&name) }) else { eprintln!("no sound called {name}"); return };
+        a.rigs[0].own.preset = at;
+        // NOTELINE_AU_ECHO=<a delay patch's name>: that one on it, all of it
+        if let Some(m) = std::env::var("NOTELINE_AU_ECHO").ok().and_then(|n| noteline_core::delays::PATCHES.iter().position(|p| p.name == n)) {
+            a.rigs[0].own.set.extend([("d_mode".to_string(), (noteline_core::delays::PLAIN + m) as f32), ("d_mix".to_string(), 100.0)]);
+        }
+        // NOTELINE_AU_OWNSET="d_duck=0": the sound's settings
+        if let Ok(set) = std::env::var("NOTELINE_AU_OWNSET") { for (k, v) in set.split_whitespace().filter_map(|x| x.split_once('=')) { if let Ok(v) = v.parse() { a.rigs[0].own.set.insert(k.into(), v); } } }
+        a.rigs_changed();
+        own.follow(a.own_playing());
+        println!("{}: {name}", noteline_core::rig::OWN_NAME);
+    }
     let ins = RigIn::new(&rig);
     let mut rack = Rack::default();
     rack.chains.insert(rig_ch(k), chain);
-    let total = (9.0 * sr) as usize;
+    rack.room(sr);
+    // NOTELINE_AU_STEPS=1 (the EWI's): one note held while the breath goes up in steps of a second (16, 32 … 112, 127), then the
+    // lower thumb plate (CC 11) a second at 64 and at 127: what a sound does with them, to set another one beside it
+    let steps = kind.wind && std::env::var("NOTELINE_AU_STEPS").is_ok();
+    // NOTELINE_AU_OCTAVES=1: the A of each octave, A1 to A6 as heard, a second and a half each at 80 (breath 100): how bright
+    // and how loud an instrument is over its range
+    let octs = std::env::var("NOTELINE_AU_OCTAVES").is_ok();
+    let low: [[u8; 1]; 6] = std::array::from_fn(|i| [(33 + 12 * i as i32 - rig.transpose) as u8]);
+    let octaves: Vec<(f64, f64, &[u8])> = low.iter().enumerate().map(|(i, n)| (1.5 * i as f64, 1.5 * i as f64 + 1.3, &n[..])).collect();
+    // NOTELINE_AU_SLURS=1: two notes a tritone apart in turn, slurred, three a second, 14 in each of five octaves (A1 .. A5): how far
+    // the note left behind lies under the one playing (wind_check's CLEAR, through the effects)
+    let slurs = std::env::var("NOTELINE_AU_SLURS").is_ok();
+    let pair: Vec<[u8; 1]> = (0..70).map(|i| [(33 + 12 * (i / 14) + 6 * (i % 2) - rig.transpose) as u8]).collect();
+    let pairs: Vec<(f64, f64, &[u8])> = pair.iter().enumerate().map(|(i, n)| (0.32 * i as f64, 0.32 * (i + 1) as f64, &n[..])).collect();
+    let octs = octs || slurs;
+    let total = (if slurs { 22.4 } else if steps { 12.0 } else { 9.0 } * sr) as usize;
     let (mut l, mut r, mut evs) = (vec![0.0f32; total], vec![0.0f32; total], Vec::with_capacity(1024));
     let mut bus: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; block]);
     // (at, until, fingered)
-    let notes: &[(f64, f64, &[u8])] = if kind.wind { &[(0.5, 1.2, &[72]), (1.2, 1.9, &[74]), (1.9, 2.6, &[76]), (2.6, 5.0, &[79])] } else { &[(0.5, 1.2, &[48, 60, 64, 67, 71]), (1.4, 2.4, &[45, 60, 64, 67]), (2.6, 5.0, &[41, 57, 60, 64, 67])] };
+    let notes: &[(f64, f64, &[u8])] = if slurs { &pairs } else if octs { &octaves } else if steps { &[(0.02, 10.0, &[81])] } else if kind.wind { &[(0.5, 1.2, &[72]), (1.2, 1.9, &[74]), (1.9, 2.6, &[76]), (2.6, 5.0, &[79])] } else { &[(0.5, 1.2, &[48, 60, 64, 67, 71]), (1.4, 2.4, &[45, 60, 64, 67]), (2.6, 5.0, &[41, 57, 60, 64, 67])] };
     let mut on: &[u8] = &[];
     let (mut spent, mut worst) = (0.0f64, 0.0f64);
     for at in (0..total).step_by(block) {
         let (t, n) = (at as f64 / sr, block.min(total - at));
         let now = notes.iter().find(|x| t >= x.0 && t < x.1).map_or(&[][..], |x| x.2);
-        if kind.wind {
+        if steps {
+            let k = t as usize;
+            ins.play([0xB0, 2, if k < 8 { ((k + 1) * 16).min(127) as u8 } else if k < 10 { 127 } else { 0 }]);
+            ins.play([0xB0, 11, match k { 8 => 64, 9 => 127, _ => 0 }]);
+        } else if kind.wind && octs {
+            ins.play([0xB0, 2, 100]);
+        } else if kind.wind {
             let breath = if !(0.5..5.0).contains(&t) { 0.0 } else if t < 2.6 { ((t - 0.5) * 3.0).min(1.0) * 0.7 } else { 0.4 + 0.55 * ((t - 2.6) * std::f64::consts::PI / 2.4).sin() };
             ins.play([0xB0, 2, (breath * 127.0) as u8]);
         }
@@ -930,7 +1020,7 @@ pub fn rig_check() {
         ins.take(&mut evs);
         for b in &mut bus { b.fill(0.0); }
         let s = std::time::Instant::now();
-        rack.render_rig(k, &evs, ins.gains(), &mut l[at..at + n], &mut r[at..at + n], &mut bus);
+        rack.render_rig(k, &evs, ins.gains(), &mut l[at..at + n], &mut r[at..at + n], &mut bus, own.play(&evs, n));
         let dt = s.elapsed().as_secs_f64();
         for i in 0..n { l[at + i] += bus[2][i]; r[at + i] += bus[3][i]; }
         (spent, worst) = (spent + dt, worst.max(dt));
@@ -938,6 +1028,11 @@ pub fn rig_check() {
     let db = |a: f64, b: f64| { let w = (a * sr) as usize..(b * sr) as usize; 10.0 * ((l[w.clone()].iter().chain(&r[w]).map(|v| (v * v) as f64).sum::<f64>() / ((b - a) * sr * 2.0)).max(1e-12)).log10() };
     println!("before the first note {:.1} dBFS · the phrase {:.1} · the last notes {:.1} · just after {:.1} · 3 s after {:.1}", db(0.0, 0.5), db(0.7, 2.5), db(3.2, 4.5), db(5.0, 5.5), db(8.0, 9.0));
     println!("peak {:.1} dBFS (before the master) · {:.1} % of a core, worst block {:.2} of {:.1} ms", 20.0 * l.iter().chain(&r).fold(1e-9f32, |m, v| m.max(v.abs())).log10(), 100.0 * spent / 9.0, worst * 1e3, 1e3 * block as f64 / sr);
+    // (louder than full scale before the master: the file turned down by whole 6 dB steps, not clipped)
+    let top = l.iter().chain(&r).fold(0.0f32, |m, v| m.max(v.abs()));
+    let mut down = 1.0f32;
+    while top * down > 1.0 { down *= 0.5; }
+    if down < 1.0 { println!("the file is {:.0} dB down", 20.0 * down.log10()); for v in l.iter_mut().chain(&mut r) { *v *= down; } }
     write_wav(&std::env::var("NOTELINE_AU_WAV").unwrap_or_else(|_| "target/frames/rig.wav".into()), &l, &r, sr);
     // what each said its settings were when just loaded, against now; and one changed, then given back (BKSP on the page)
     let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(x, y)| (*x - *y).abs() > 1e-3 * x.abs().max(1.0)).count();
@@ -949,7 +1044,7 @@ pub fn rig_check() {
         let mut other = p.clone();
         other.params.push((q.name.clone(), if now[i] > (q.min + q.max) / 2.0 { q.min } else { q.max }));
         // (a block played after each: some say what a setting is only then)
-        let mut set = |from: &Plug, to: &Plug| { unsafe { u.apply_diff(from, to) }; rack.render_rig(k, &[], ins.gains(), &mut l[..block], &mut r[..block], &mut bus); let v = unsafe { u.values() }; v[i] };
+        let mut set = |from: &Plug, to: &Plug| { unsafe { u.apply_diff(from, to) }; rack.render_rig(k, &[], ins.gains(), &mut l[..block], &mut r[..block], &mut bus, None); let v = unsafe { u.values() }; v[i] };
         let (changed, back) = (set(p, &other), set(&other, p));
         println!("{}: {} of {} settings read otherwise after playing than when just loaded · {} {:.3} → {changed:.3} → given back {back:.3} (its default {:.3})", p.name, apart(said, &now), now.len(), q.name, now[i], q.default);
     }
@@ -1025,5 +1120,34 @@ mod tests {
         let good = [0.5f32, -1.0, 0.0, 1e30];
         assert!(super::sound(&good, &good));
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] { assert!(!super::sound(&good, &[0.0, bad, 0.0]), "{bad}"); }
+    }
+}
+
+/// How much of the dry sound each installed effect lets through at each Mix (NOTELINE_AU=mixlaw): its own answer to a burst of
+/// noise before anything of the reverb comes, and how much is left of it with that taken out.
+pub fn mix_law() {
+    let (sr, n) = (48000.0, 256usize);
+    let mut seed = 1u32;
+    let x: Vec<f32> = (0..n).map(|_| { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; (seed as f32 / u32::MAX as f32 - 0.5) * 0.4 }).collect();
+    for (id, name) in list("aufx").into_iter().filter(|(_, n)| ["Valhalla", "BigSky", "Blackhole"].iter().any(|w| n.contains(w))) {
+        let Ok(u) = (unsafe { Unit::new(&id, sr) }) else { continue };
+        let Some(q) = u.params.iter().find(|q| { let m = q.name.to_lowercase(); m == "mix" || m == "dry/wet" || m == "blend" || m.contains("mix") }) else { println!("{name} ({id}): no mix: {:?}", u.params.iter().map(|q| &q.name).take(12).collect::<Vec<_>>()); continue };
+        let mut lat = 0f64;
+        let mut size = 8u32;
+        unsafe { AudioUnitGetProperty(u.au, 12, GLOBAL, 0, &mut lat as *mut _ as *mut c_void, &mut size); }
+        println!("{name} ({id}): \"{}\" {}..{} latency {lat}", q.name, q.min, q.max);
+        for m in [0.0, 0.1, 0.153, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1.0] {
+            let Ok(c) = Chain::build(&[Plug::new(&id, &name)], sr) else { continue };
+            let mut c = c;
+            unsafe { AudioUnitSetParameter(c.units[0].au, q.id, GLOBAL, 0, q.min + (q.max - q.min) * m, 0); }
+            let (mut l, mut r);
+            for _ in 0..200 { l = vec![0.0; n]; r = vec![0.0; n]; unsafe { c.run(&mut l, &mut r, None, 0) }; }
+            l = x.clone(); r = x.iter().map(|v| -v * 0.5).collect::<Vec<_>>();
+            unsafe { c.run(&mut l, &mut r, None, 0) };
+            let fit = |y: &[f32], x: &[f32], w: usize| { let xx: f32 = x[..w].iter().map(|v| v * v).sum(); let k = x[..w].iter().zip(y).map(|(a, b)| a * b).sum::<f32>() / xx; let e: f32 = x[..w].iter().zip(y).map(|(a, b)| (b - k * a).powi(2)).sum::<f32>(); (k, 10.0 * (e / xx).max(1e-12).log10()) };
+            let rx: Vec<f32> = x.iter().map(|v| -v * 0.5).collect();
+            let (a, b, c2) = (fit(&l, &x, 24), fit(&l, &x, 128), fit(&r, &rx, 24));
+            println!("  mix {m:.3}: dry {:.4} (left out {:.0} dB; over 128: {:.4}, {:.0} dB) right {:.4} ({:.0} dB)   sin law {:.4}", a.0, a.1, b.0, b.1, c2.0, c2.1, (m * std::f32::consts::FRAC_PI_2).cos());
+        }
     }
 }

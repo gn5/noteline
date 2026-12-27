@@ -44,18 +44,18 @@ fn beats_one_to_seven_hide_and_bring_back() {
     let mut u = User::new(Song::showcase());
     let before = u.app.song.clone();
     u.field(Field::Meter);
-    u.key(&[Key::D], &[Key::J, Key::J, Key::J]);              // 4 → 1 beat
+    u.key(&[Key::D], &[Key::K, Key::K, Key::K]);              // 4 → 1 beat
     assert_eq!(u.app.song.beats_per_bar, 1);
-    u.key(&[Key::D], &[Key::J]);
+    u.key(&[Key::D], &[Key::K]);
     assert_eq!(u.app.song.beats_per_bar, 1, "no fewer than one");
     assert!(u.app.song.patterns.iter().flatten().all(|v| v.end == key(4.0) && v.rows.iter().all(|r| *r < key(4.0))));
     // the text keeps what is hidden
     let back = Song::from_text(&u.app.song.to_text()).unwrap();
     assert_eq!(back, u.app.song);
     u.frame("130_one_beat");
-    u.key(&[Key::D], &[Key::Semicolon; 6]);                   // up to 7
+    u.key(&[Key::D], &[Key::L; 6]);                   // up to 7
     assert_eq!(u.app.song.beats_per_bar, 7);
-    u.key(&[Key::D], &[Key::Semicolon]);
+    u.key(&[Key::D], &[Key::L]);
     assert_eq!(u.app.song.beats_per_bar, 7, "no more than seven");
     assert_eq!(u.app.song.bar_end(), key(28.0));
     assert_eq!(notes_at(&u.app.song), notes_at(&before), "every note back, nothing new");
@@ -63,7 +63,7 @@ fn beats_one_to_seven_hide_and_bring_back() {
     u.app.go_to(Area::Pattern);
     u.frame("131_seven_beats");
     u.field(Field::Meter);
-    u.key(&[Key::D], &[Key::J, Key::J, Key::J]);
+    u.key(&[Key::D], &[Key::K, Key::K, Key::K]);
     for (p, (a, b)) in u.app.song.patterns.iter().zip(&before.patterns).enumerate() {
         for (vi, (x, y)) in a.iter().zip(b).enumerate() { assert_eq!(x, y, "pattern {p} column {vi}: back to 4/4 as it was"); }
     }

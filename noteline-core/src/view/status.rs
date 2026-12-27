@@ -3,7 +3,7 @@ use super::*;
 
 /// `pre`: during a pre-roll, the 16ths of it still to come.
 /// The status line: always shown (2026-11-21: it no longer fades).
-pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Option<f64>) { let geo = Geo::of(&app.song);
+pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Option<f64>) { let geo = Geo::slot(&app.song, app.view_slot());
     let fade = 1.0f32;
     if app.pad.view_held() || app.pad.page_held() {          // a controller's View / LB held: what the D-pad does now
         let st = if app.pad.view_held() { "pad · ←→ pattern · ↑↓ view · MENU commands · tapped: help" }
@@ -35,8 +35,11 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
         else if t.mute { st += " · muted" } else if t.solo { st += " · solo" } else if !app.song.audible(app.cur_v) { st += " · silent (other solo)" }
         let (ga, gb) = app.group(app.cur_v, app.row_time());
         if gb > ga { st += &format!(" · chord {}–{}", ga + 1, gb + 1); }
-        if app.perform { st += if app.pad.active { " · PLAY MODE · A the column · B all · X again · Y back · MENU stops · X+Y edit" }
-                               else { " · PLAY MODE · {D} the column · {X} all · {C} again · {F} back · {SPACE} stops · H edit" }; }
+        if app.perform {
+            let stops = if app.ring == 0 { "{SPACE} stops".to_string() } else { format!("{} each", crate::app::RING[app.ring].1) };
+            st += &if app.pad.active { format!(" · PLAY MODE · A the column · B all · X again · Y back · {} · X+Y edit", stops.replace("{SPACE}", "MENU")) }
+                   else { format!(" · PLAY MODE · {{D}} the column · {{X}} all · {{C}} again · {{F}} back · {stops} · H edit") };
+        }
         if app.pat_anchor.is_some() {
             st += " · {D} {X} {C} {B} + move edit all selected · {X}+{D} delete · {A} chord";
         } else if t.is_tempo() {
@@ -114,7 +117,7 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
             Field::Mode => " · {D}+←→ change play mode",
             Field::Beats => " · {D}+←→ ±1 beat · {D}+↑↓ ±4",
             Field::Bpm => if app.shell.bpm_editable { " · {D}+←→ ±1 bpm · {D}+↑↓ ±10 (when stopped)" } else { " · tempo follows the host" },
-            Field::Meter => " · {D}+←→ beats a bar, 1–7 (when stopped; fewer hide the last beats, more bring them back)",
+            Field::Meter => " · {D}+←→ this bar's beats, 1–7 (its pattern, wherever it plays) · {D}+↑↓ every bar (when stopped; fewer hide the last beats, more bring them back)",
             Field::Ticks => if app.tick_exact { " · {D}+←→ ticks a beat, 1–9 (when stopped; notes keep their time, nudged where needed · undo takes it back)" }
                 else { " · {D}+←→ ticks a beat, 1–9 (when stopped; notes move to the nearest tick, no nudge · undo takes it back)" },
             Field::Snap => " · {D}+arrows: new ticks snap notes to the nearest one, or keep them exact (nudged)",
@@ -126,6 +129,8 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
             Field::Cue => if app.player.cue.on() { " · cue on: playback goes round each bar until {G} or your MIDI cue (picked on SETUP, {F}+8), then is at once on the loop's next one · {D}+←→ off" }
                 else { " · cue off · {D}+←→ each bar goes round until {G} or a touch on a MIDI instrument, then the loop's next one (keyboard F+Y, pad LB+L3)" },
             Field::Perform => " · {D}+←→ edit mode or play mode (pad X+Y, keyboard H): in play mode {D} plays the cursor's column, {X} every column, each going on to the next note",
+            Field::Ring => if app.ring == 0 { " · play mode's notes ring on until their written end, their column's next note or {SPACE} · {D}+←→ stop each 0.25 s … 8 s after you let go" }
+                else { " · play mode's notes stop by themselves this long after you let go (sooner at their written end, or at {SPACE}) · {D}+←→ how long · {BKSP} they ring on" },
             Field::Score => " · {D}+←→ the song as a piano score over the lower half: the bars around the cursor, the cursor and the playhead on it",
             Field::ScoreKey => if app.score_written { " · the score as written, the global transpose not counted · {D}+←→ as heard" } else { " · the score as heard, the global transpose counted · {D}+←→ as written" },
             Field::Names => " · {D}+←→ each note's name as heard (D5, Cb3: root, key fx and transpose in), written where its fx go; drum columns keep theirs, the cursor's column too while it is on its fx",
@@ -168,11 +173,31 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
                 "on" => format!("{{D}} on / off · off: its plugins are not loaded, it plays nothing · {hear}"),
                 "main" => format!("{{D}} on / off · off: past the main mixer's reverb and the master's effects · {hear}"),
                 "reverb" => format!("how much goes into the main mixer's reverb · {{D}}+←→ change · {{BKSP}} default · {hear}"),
+                "duck" if !app.rigs[app.rig_here().unwrap_or(0)].can_duck() => format!("for the Valhalla effects: their reverb drops at each new note, comes back on a held one · none is on here · {hear}"),
+                "duck" => format!("the Valhalla effects drop this far at each new note, come back on a held one · {{D}} on / off · {{D}}+arrows change · {hear}"),
+                "stepwait" => format!("a slurred step, up to a tone, waits this long for the fingers to settle · {{D}} on / off · {{D}}+arrows change · {hear}"),
+                "movewait" => format!("notes that come while the fingers are still moving wait this long, clean changes don't · {{D}} on / off · {{D}}+arrows change · {hear}"),
+                "wait" => format!("a slurred leap, a third or more, waits this long for the fingers to settle · {{D}} on / off · {{D}}+arrows change · {hear}"),
                 "mute" => format!("{{D}} on / off · {hear}"),
                 "transpose" => format!("{{D}}+←→ a semitone · {{D}}+↑↓ an octave · {{BKSP}} none · {hear}"),
                 _ => format!("{{D}}+←→ change · {{D}}+↑↓ ×10 · {{BKSP}} default · {hear}"),
             },
+            _ if app.rigs[app.rig_here().unwrap_or(0)].own.on => format!("→ or {{D}} the sounds · {{D}}+arrows another instrument · ↑↓ rows · {hear}"),
             _ => format!("→ its settings · {{D}} its window · {{D}}+arrows another one · ↑↓ rows · {hear}"),
+        };
+    } else if app.rig_here().is_some_and(|k| app.rigs[k].own.on) && matches!(app.rig_row(), crate::app::RigRow::Inst) {
+        let phrase = if app.shell.rigs.get(crate::rig::EWI).is_some_and(|e| e.round()) { "{ENTER} stops the phrase" } else { "{ENTER} a phrase goes round" };
+        st = match app.rig_page.own_at {
+            None => format!("arrows another sound · {{I}} its settings · {{U}} {{P}} family · {phrase} · {{A}} star it · {{D}} next star · {{BKSP}} as it came"),
+            Some(0) => format!("which phrase · {{D}}+←→ change · {phrase} · blowing stops it too · ↑ the sounds · ESC back"),
+            Some(crate::app::OWN_MINE) => "on: what you change in this sound stays with it, for when you come back to it · off: it starts as it came · {D} on / off · {O} the sounds".into(),
+            Some(crate::app::OWN_ALL) => "every setting you changed goes along to every sound · one alone: {A} on it · {D} on / off · {O} the sounds".into(),
+            Some(i) if crate::app::OWN_ROWS[i].0 == "d_mode" => format!("echoes for any sound · {{D}}+←→ the kind · {{D}}+↑↓ one after the other · {{BKSP}} the sound's · {{A}} keep it for every sound · {phrase}"),
+            Some(i) if crate::app::OWN_ROWS[i].0 == crate::delays::SECOND => format!("a patch more, on top of the first · {{D}}+←→ the kind · {{D}}+↑↓ one after the other · {{BKSP}} the sound's · {{A}} keep it for every sound · {phrase}"),
+            Some(i) if crate::app::OWN_ROWS[i].0 == "d2_way" => format!("in a row: the second repeats the first's echoes too · side by side: both repeat the note · {{D}}+←→ change · {phrase}"),
+            Some(i) if matches!(crate::app::OWN_ROWS[i].0, "wave" | "o3_wave") => format!("{} · {{D}}+←→ the kind · {{D}}+↑↓ one after the other · {{BKSP}} the sound's · {{A}} keep it for every sound · {phrase} · {{O}} the sounds",
+                if crate::app::OWN_ROWS[i].0 == "wave" { "what the breath opens" } else { "beside the first, by SECOND LEVEL" }),
+            Some(_) => format!("{{D}}+←→ change · {{D}}+↑↓ ×10 · {{BKSP}} the sound's · {{A}} keep it for every sound · {phrase} · {{O}} the sounds"),
         };
     } else if matches!(app.focus, Focus::Sounds | Focus::Rig(_)) {
         let au_on_row = app.snd_current().1 == crate::sound::AU && app.chain(app.snd_current().0).and_then(|c| c.get(app.snd.au.0)).is_some_and(|p| app.snd.au.1 + 1 < p.head_rows());

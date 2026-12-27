@@ -160,6 +160,11 @@ impl Face {
 }
 
 /// The face of a plugin, by its id.
+/// How much of what goes into effect `id` comes out of it as it was, at MIX `mix` (0..1): what is left once that is taken away is its
+/// reverb or its echoes alone, so those can be turned down by themselves (`rig::StepBack`). None: not known, it can't. Measured on
+/// the plugins (`NOTELINE_AU=mixlaw`): the Valhallas cross-fade by a quarter of a sine, to four decimals, with no delay.
+pub fn dry_at(id: &str, mix: f32) -> Option<f32> { (id.starts_with("aufx:") && id.ends_with(":oDin")).then(|| (mix.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).cos()) }
+
 pub fn face(id: &str) -> Option<&'static Face> { FACES.iter().copied().find(|f| f.id == id) }
 
 /// What a control on the page sets.

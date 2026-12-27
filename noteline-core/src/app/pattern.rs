@@ -89,7 +89,7 @@ impl App {
     /// Paste with the copy starting at `t0` (duplicate: right after the span, whatever the columns' rows).
     pub(super) fn paste_at(&mut self, t0: Tk) {
         let Some(clip) = self.clip.clone() else { return };
-        let t1 = (t0 + clip.span).min(self.song.bar_end());
+        let t1 = (t0 + clip.span).min(self.song.slot_end(self.view_slot()));
         /// Into the span's rows; returns how many landed on a row already taken (merged away).
         fn put<T>(m: &mut std::collections::BTreeMap<Tk, T>, rows: &[Tk], t0: Tk, t1: Tk, items: Vec<(Tk, T)>) -> usize {
             m.retain(|t, _| *t < t0 || *t >= t1);
@@ -688,6 +688,12 @@ impl App {
     pub fn set_meter(&mut self, beats: u32) {
         self.song.set_meter(beats);
         self.settle(None);                                     // locks past the new end go
+    }
+    /// The cursor's pattern in `beats` / 4 (a meter per bar, 2026-12-18): every slot that plays it.
+    pub fn set_pat_meter(&mut self, beats: u32) {
+        let p = self.view_pat_index();
+        self.song.set_pat_meter(p, beats);
+        self.settle(None);
     }
 
     /// The notes ENTER auditions from the cursor, each with its column and root (muted columns left out):

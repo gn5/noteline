@@ -41,6 +41,8 @@ impl Input {
         true
     }
     pub fn mod_held(&self, k: Key) -> bool { self.mods.iter().any(|p| p.0 == k) }
+    /// Down with no other key since (a tap, if it comes up now).
+    pub fn mod_alone(&self, k: Key) -> bool { self.mods.contains(&(k, false)) }
     /// A modifier letter up: Some(tapped) if it was down.
     pub fn mod_up(&mut self, k: Key) -> Option<bool> {
         let i = self.mods.iter().position(|p| p.0 == k)?;

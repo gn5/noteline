@@ -24,7 +24,7 @@ use vst3::*;
 pub const CLASS_ID: Tuid = uid(0x7C1E5A10, 0x3B9D4F62, 0x9A41C8D5, 0x2E6F0B37);
 const NAME: &str = "Noteline";
 const VENDOR: &str = "Guillaume Noell";
-const VERSION: &str = "0.1.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Saved songs larger than this are refused (protects against a corrupt project).
 const MAX_STATE: usize = 16 << 20;
 

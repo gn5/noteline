@@ -102,7 +102,7 @@ fn the_settings_make_the_hit() {
     key(&mut a, Key::Semicolon);                               // →: the drums
     a.key_up(Key::D);
     let show = |a: &App| { let r = a.rhythm.as_ref().unwrap(); r.rhythm_rows().iter().map(|x| r.rhythm_show(*x)).collect::<Vec<_>>() };
-    assert_eq!(show(&a)[1..], ["kick", "C2", "100", "6.25%", "0.0 dB", "4"]);
+    assert_eq!(show(&a)[1..7], ["kick", "C2", "100", "6.25%", "0.0 dB", "4"]);
     // a drum's note says which drum: SOUND goes with it, the octave its variation
     key(&mut a, Key::K);
     hold(&mut a, Key::D, Key::Semicolon);
@@ -118,7 +118,7 @@ fn the_settings_make_the_hit() {
     assert!((20.0 * (after / before).log10() + 6.0).abs() < 1.0, "{before} → {after}");
     // BKSP: each as it came; an undo step each; the song beside it untouched
     for _ in 0..5 { key(&mut a, Key::Backspace); key(&mut a, Key::L); }
-    assert_eq!(show(&a)[1..], ["tick", "E5", "100", "6.25%", "0.0 dB", "4"]);
+    assert_eq!(show(&a)[1..7], ["tick", "E5", "100", "6.25%", "0.0 dB", "4"]);
     assert!(a.song == Song::two_five_one());
     shot(&a, "261_rhythm_settings");
     // kept with the session, the sound too

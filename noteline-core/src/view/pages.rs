@@ -780,8 +780,11 @@ fn setting_row(c: &mut Canvas, app: &App, rc: &RowCtx, x: f32, y: f32, vw: f32, 
     if crate::sound::is_on_switch(p) {
         switch(c, x + vw, y, v >= 0.5, rc.colour);
     } else {
-        let shown = p.show(v);
-        let vc = if changed { col::TEXT } else { col::DIM };
+        // the delay's settings a published patch has its own of: they wait
+        let patched = crate::delays::ITS_OWN.contains(&p.key) && rc.params.iter().find(|q| q.key == "d_mode")
+            .is_some_and(|q| crate::delays::patch(value(&app.song, rc.ch, rc.name, q) as usize).is_some());
+        let shown = if patched { "patch".into() } else { p.show(v) };
+        let vc = if changed && !patched { col::TEXT } else { col::DIM };
         let sw = c.text(&shown, x + vw, y, Face::B13, vc, Align::Right);
         if matches!(p.fmt, crate::sound::Fmt::Pick(_)) { pick_icon(c, &shown, x + vw - sw - 24.0, y, vc); }
         // where the value sits in its range, and a tick at the default
