@@ -120,7 +120,8 @@ pub fn shape(s: u8, p: f32, rnd: f32) -> f32 {
 }
 
 /// One step of a phase at `inc` a sample in `mode`; true when a new cycle starts (a new random value).
-pub fn advance(p: &mut f32, inc: f32, mode: u8) -> bool {
+pub fn advance(p: &mut f64, inc: f32, mode: u8) -> bool {
+    let inc = inc as f64;
     match mode {
         ONE => { *p = (*p + inc).min(1.0); false }
         HALF => { *p = (*p + inc).min(0.5); false }

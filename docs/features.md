@@ -29,6 +29,15 @@ writing music:
 
 There is also a split view (half of one bar and half of the next) and a light "paper" theme (F+P).
 
+The beats are green triangles down the left: big on beat 1, medium in the middle of the bar, small between. A note's length shows only
+where it is cut: a dot in its colour where it stops. Each struck
+note leaves a faint smear of colour, the notes of a chord group are joined like a constellation, and a soft light rises over the piano's sounding keys.
+
+F+H (pad: RB + R3) hides everything but the pattern and the sequence, a dot a slot until you go there. The dots'
+colour says which view (set of columns) is on screen: 1 to 7 in the colours of the seven degrees, any after that grey.
+
+![Minimal: the sequence as dots and the symbols alone](screenshots/minimal.png)
+
 A song in a short meter can show more than one bar at a time: BARS on the PLAY line (the two stacked boxes, 1 to 4)
 puts that many bars of the song one under the other, each with its pattern number, so a 3/8 piece of six rows a bar
 reads two bars a page. The mono and harmonic views stack them too: each of their six places holds that many bars, so
@@ -185,6 +194,9 @@ note after note. The D-pad and the rest move as usual. The PLAY line shows PLAY 
 and right beside it how long a note rings on once you let go of the button: as long as it likes, or 0.25, 0.5, 1, 2, 4
 or 8 seconds, then it stops by itself. Held, it never stops on its own.
 
+The piano at the bottom keeps the two apart: keys filled with colour are ringing now, dark ones with an outline come next, with a marker over the
+ones A plays. Each key has its track's number, so tracks of the same colour can be told apart.
+
 ![Play mode: B holds the notes on the tick, the cursor already on the next one, PLAY lit in green, each note stopping by itself a second after the button is let go](screenshots/play_mode.png)
 
 ## Or the keyboard
@@ -214,12 +226,25 @@ shows its fx again while you edit them, and drum columns keep theirs.
 
 ![NOTES on: the piano piece's notes named beside their degrees, the piece transposed a tone down](screenshots/note_names.png)
 
+<a id="symbols"></a>**Symbols.** SIGNS on the PLAY line (the box with a small moon) writes the notes as symbols instead of numbers. Solid
+shapes are the degrees, each in its own colour: a sun sinking in water, a disc split down the middle, a planet with its ring; a flat is the same shape in the
+same colour, over a small white curve. Beside it the octave, as a ripple: a dot is octave 5, an
+arch is above it, a bowl below, and its colour says how far: bronze one octave, silver two, gold three. And the velocity is a galaxy being born: a spark, a bar, a spiral, then stars thrown off round it. A small pin in the note's colour on an
+octave says that the octaves, going down until there, turn up. A velocity
+or an octave that doesn't change isn't written again. While the cursor
+is on SIGNS a legend shows them all with their numbers, and the status line has the cursor's note in numbers.
+
+![The showcase song playing with SIGNS on: eclipses, ripples and galaxies where the numbers were](screenshots/signs.png)
+
+![The legend while the cursor is on SIGNS: the twelve degrees, the octaves from -1 to 9, velocities from 0 to 100](screenshots/signs_legend.png)
+
 **Score.** SCORE on the PLAY line (the box with a treble clef) shows the song as a piano score over the lower half of
 the pattern: a grand staff for the bars around the cursor (or the playhead while it plays), as a pianist expects to
 read it. It works out the time signature (three beats of two ticks is 3/8), the key (each column's own, or found from
 the notes, so a piece written in C major columns still reads in A minor), which hand each column belongs to, chords,
 two voices on a staff, beams by the beat, ties over beats and bars, accidentals and clef changes. In green over it: the
-play locks, the loop, repeats, endings, Segno / Coda / D.C. from the marks map, key changes and the tempo. Sharps and
+loop, repeats, endings, Segno / Coda / D.C. from the marks map, key changes and the tempo (the play locks in their pale
+ice blue). Sharps and
 flats are named as a composer would (the G♯ that leads to A, not an A♭), an upbeat stands alone without rests, a triplet
 may fill only a part of a beat. Checked against printed editions of Bach's inventions and sinfonias, Satie, Schumann and
 Chopin, and note by note against Bach's fifteen inventions and first two cello suites: the same notes, values, dots,

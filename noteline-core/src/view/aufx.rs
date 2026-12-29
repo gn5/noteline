@@ -37,16 +37,11 @@ fn arc(c: &mut Canvas, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, lw: f32, col:
     }
 }
 fn rrect(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
-    let r = r.min(w / 2.0).min(h / 2.0);
-    if r < 0.5 { return c.rect(x, y, w, h, col); }
-    c.rect(x + r, y, w - 2.0 * r, h, col);
-    c.rect(x, y + r, r, h - 2.0 * r, col);
-    c.rect(x + w - r, y + r, r, h - 2.0 * r, col);
-    for (cx, cy) in [(x + r, y + r), (x + w - r, y + r), (x + r, y + h - r), (x + w - r, y + h - r)] { c.disc(cx, cy, r, col); }
+    c.round(x, y, w, h, [r.max(3.0); 4], col, 1.0);
 }
 #[allow(clippy::too_many_arguments)]
 fn rstroke(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, lw: f32, col: Color) {
-    let r = r.min(w / 2.0).min(h / 2.0);
+    let r = r.max(3.0).min(w / 2.0).min(h / 2.0);
     c.line(x + r, y, x + w - r, y, lw, col);
     c.line(x + r, y + h, x + w - r, y + h, lw, col);
     c.line(x, y + r, x, y + h - r, lw, col);
@@ -180,12 +175,12 @@ fn draw_panel(c: &mut Canvas, app: &App, face: &aufx::Face, gs: &[aufx::Group], 
             let lw = c.text(&clip_text(c, &it.label, Face::R12, vw - vwid - 10.0 - if locked { LOCK_W } else { 0.0 }), x, y, Face::R12, col::DIM, Align::Left);
             if locked { lock_icon(c, x + lw + 5.0, y, col::LOCK); }
             if !list {
-                c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-                c.rect(x, y + 10.5, vw * v.f, 2.0, colour);
+                c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+                c.bar(x, y + 10.5, vw * v.f, 2.0, colour);
             }
             if inside && i == cur {
                 c.pop_at = Some((x - 6.0, x + vw + 6.0, y));
-                if editing { c.rect_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
+                if editing { c.bar_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
                 c.stroke_rect(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN);
             }
         }
@@ -201,9 +196,9 @@ fn draw_panel(c: &mut Canvas, app: &App, face: &aufx::Face, gs: &[aufx::Group], 
 
 /// A padlock, 8 px wide, its body's centre at (x + 4, y): a setting locked against presets.
 pub(super) fn lock_icon(c: &mut Canvas, x: f32, y: f32, colour: Color) {
-    c.rect(x, y - 2.0, 8.0, 6.0, colour);
+    c.bar(x, y - 2.0, 8.0, 6.0, colour);
     c.stroke_rect(x + 1.5, y - 6.5, 5.0, 5.0, colour);
-    c.rect(x + 3.5, y, 1.0, 2.0, col::BG);
+    c.bar(x + 3.5, y, 1.0, 2.0, col::BG);
 }
 /// Room a locked setting's label leaves for the padlock.
 pub(super) const LOCK_W: f32 = 13.0;
@@ -256,12 +251,12 @@ fn draw_settings(c: &mut Canvas, app: &App, ch: u8, plug: usize, colour: Color, 
         let lw = c.text(&l, x, y, Face::R12, col::DIM, Align::Left);
         if locked { lock_icon(c, x + lw + 5.0, y, col::LOCK); }
         if !list {
-            c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-            c.rect(x, y + 10.5, vw * v.f, 2.0, colour);
+            c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+            c.bar(x, y + 10.5, vw * v.f, 2.0, colour);
         }
         if inside && k == cur {
             c.pop_at = Some((x - 6.0, x + vw + 6.0, y));
-            if app.is_held(Act::Edit) { c.rect_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
+            if app.is_held(Act::Edit) { c.bar_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
             c.stroke_rect(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN);
         }
     }
@@ -301,8 +296,8 @@ fn draw_face(c: &mut Canvas, app: &App, face: &aufx::Face, spots: &[Spot], ch: u
             Style::Disc => {
                 c.text(if k == 0 { "IN" } else { "OUT" }, x, y, Face::R12, lk.dim, Align::Left);
                 let (bx, bw) = (x + 32.0, (t.x(face.w - 12.0) - x - 32.0).min(100.0 * s));
-                c.rect(bx, y - 2.0, bw, 4.0, mix(lk.back, 0x000000, 0.5));
-                c.rect(bx, y - 2.0, bw * lv, 4.0, lk.accent);
+                c.bar(bx, y - 2.0, bw, 4.0, mix(lk.back, 0x000000, 0.5));
+                c.bar(bx, y - 2.0, bw * lv, 4.0, lk.accent);
             }
             Style::Ridged => {
                 c.disc(x, y, 3.0 * s.max(1.0), mix(0x202020, lk.accent, lv));
@@ -310,7 +305,7 @@ fn draw_face(c: &mut Canvas, app: &App, face: &aufx::Face, spots: &[Spot], ch: u
             }
             Style::Ring => for seg in 0..8 {
                 let on = lv * 8.0 > seg as f32;
-                c.rect(x, y + (7 - seg) as f32 * 8.0 * s, 20.0 * s, 4.0 * s, if on { lk.accent } else { 0x202226 });
+                c.bar(x, y + (7 - seg) as f32 * 8.0 * s, 20.0 * s, 4.0 * s, if on { lk.accent } else { 0x202226 });
             },
         }
     }
@@ -323,7 +318,7 @@ fn draw_face(c: &mut Canvas, app: &App, face: &aufx::Face, spots: &[Spot], ch: u
         if matches!(sp.what, What::Param(pi) if app.plug_locked(ch, plug, pi)) { lock_icon(c, bounds.2 - 4.0, bounds.1 + 2.0, col::LOCK); }
         if here {
             let (x0, y0, x1, y1) = bounds;
-            if edit { c.rect_a(x0 - 5.0, y0 - 4.0, x1 - x0 + 10.0, y1 - y0 + 8.0, col::CYAN, 0.15); }
+            if edit { c.bar_a(x0 - 5.0, y0 - 4.0, x1 - x0 + 10.0, y1 - y0 + 8.0, col::CYAN, 0.15); }
             c.stroke_rect(x0 - 5.0, y0 - 4.0, x1 - x0 + 10.0, y1 - y0 + 8.0, col::CYAN);
             c.pop_at = Some((x0 - 5.0, x1 + 5.0, (y0 + y1) / 2.0));
         }
@@ -452,10 +447,10 @@ fn draw_ctl(c: &mut Canvas, face: &aufx::Face, lk: &Look, t: &Tf, sp: &Spot, v: 
         }
         Kind::Slider(len) => {
             let (l, top) = (len * s, y - len * s / 2.0);
-            c.rect(x - 2.0, top, 4.0, l, 0x16171b);
+            c.bar(x - 2.0, top, 4.0, l, 0x16171b);
             let hy = top + l * (1.0 - v.f);
             rrect(c, x - 11.0 * s, hy - 7.0 * s, 22.0 * s, 14.0 * s, 3.0, 0xd8d8d8);
-            c.rect(x - 8.0 * s, hy - 0.5, 16.0 * s, 1.0, 0x606060);
+            c.bar(x - 8.0 * s, hy - 0.5, 16.0 * s, 1.0, 0x606060);
             c.text(&v.text, x, top - 27.0 * s, val_f, val_c, Align::Center);
             c.text(&sp.label, x, top + l + 23.0 * s, lab_f, text_c, Align::Center);
             (x - 22.0, top - 27.0 * s - 9.0, x + 22.0, top + l + 23.0 * s + 9.0)
@@ -473,7 +468,7 @@ fn draw_ctl(c: &mut Canvas, face: &aufx::Face, lk: &Look, t: &Tf, sp: &Spot, v: 
         Kind::Ribbon(w) => {
             let (w, x0) = (w * s, x - w * s / 2.0);
             let h = 70.0 * s;
-            c.rect(x0, y - h / 2.0, w, h, 0x060608);
+            c.bar(x0, y - h / 2.0, w, h, 0x060608);
             let gx = x0 + w * v.f;
             c.glow(gx, y, 24.0, lk.accent, 0.35);
             c.line(gx, y - h / 2.0 + 4.0, gx, y + h / 2.0 - 4.0, 3.0, mix(lk.accent, 0x4080ff, 0.4));

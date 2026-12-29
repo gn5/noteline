@@ -8,7 +8,8 @@ impl Beside {
     /// For blocks of up to `max` samples: nothing is allocated later.
     pub fn new(sr: f32, max: usize) -> Beside { Beside { synth: Synth::new(sr), evs: Vec::with_capacity(2048), l: vec![0.0; max], r: vec![0.0; max], none: vec![0.0; max] } }
     pub fn room(&mut self, max: usize) { if self.l.len() < max { for b in [&mut self.l, &mut self.r, &mut self.none] { b.resize(max, 0.0); } } }
-    pub fn follow(&mut self, song: Option<&Song>) { if let Some(s) = song { self.synth.follow(s); } }
+    /// `bpm`: the tempo heard now.
+    pub fn follow(&mut self, song: Option<&Song>, bpm: f64) { if let Some(s) = song { self.synth.follow_at(s, bpm); } }
     /// This block's hits (it starts at `t0`, `n` samples).
     pub fn take<'a>(&mut self, events: impl Iterator<Item = &'a MidiEvent>, t0: f64, n: usize) {
         let sr = self.synth.sample_rate() as f64;

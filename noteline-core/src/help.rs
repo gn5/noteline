@@ -50,7 +50,7 @@ pub fn columns(sound: bool) -> [&'static [Sec]; 3] {
             ("F+Q W E R T", "score: auto staves oct- oct+ key")]),
         ("LISTEN", &[("G  ENTER", "hear the note · held until SPACE"), ("enter  then", "fields: what it plays · then goes to")]),
         ("GENERAL", &[("TAB", "next area · {S}+TAB: back"), ("F+1…8", "pat seq PLAY trk files snd mix setup"),
-            ("F+N", "solo: col+chord · view · off"), ("F+M  .  ,", "mute col · other views · all on"), ("F+P  /", "paper · help, files, setup, back")]),
+            ("F+N", "solo: col+chord · view · off"), ("F+M  .  ,", "mute col · other views · all on"), ("F+P F+H /", "paper · minimal · help, files…")]),
         ("SOUNDS F+6 · MIXER F+7", &[("D+move", "change ±1 ±10 · {X}+{D} default"), ("G  D", "test note · MUTE SOLO: on / off")]),
     ];
     [C1, C2, if sound { C3 } else { &C3[..4] }]
@@ -99,7 +99,7 @@ pub const PAD_COLUMNS: [&[Sec]; 3] = [
         ("BOTH TRIGGERS", &[("LT + RT", "the PLAY cross")]),
         ("ON THE SEQUENCE", &[("RB + B", "the SEQUENCE cross"), ("A then X", "copy under it"),
             ("Y + D-pad", "→ section here · ← join · ↑↓ go"), ("Y", "fold / open the section"), ("RT", "marks: repeats · endings · jumps")]),
-        ("VIEW+R3 · AGAIN", &[("VIEW+R3", "the last menu, cross or combo again"), ("", "divide by 3, move down, VIEW+R3: by 3"),
+        ("VIEW+R3 · AGAIN", &[("VIEW+R3", "the last menu, cross or combo again"), ("RB+R3", "minimal: the sequence and the pattern"),
             ("Y+R3 Y+L3 LB+L3", "score heard / written · hold · cue")]),
         ("A HELD · TYPE A DEGREE", &[("stick ↓←→↑", "1 2 3 4 (the closest octave)"), ("LB RB MENU", "5 6 7 (VIEW: 7 too)"), ("SHARE", "0 (blank)"),
             ("LT", "hear it, the cursor stays")]),
@@ -162,7 +162,7 @@ pub fn hint(d: &str, keys: &KeyMap, pad: bool) -> String {
     let mut src = d.to_string();
     if pad {
         for (from, to) in [("{F}+{M}", "R-stick ←"), ("{F}+{N}", "R-stick →"), ("{F}+{,}", "R-stick ↑"), ("{F}+{.}", "R-stick ↓"),
-            ("{X}+{D}", "B+A"), ("{F}+{I}", "Y+L-stick ←"), ("{F}+{O}", "Y+L-stick →"), ("{TAB} or {ESC}", "LB+D-pad")] { src = src.replace(from, to); }
+            ("{X}+{D}", "B+A"), ("{F}+{I}", "Y+L-stick ←"), ("{F}+{O}", "Y+L-stick →"), ("{F}+{Y}", "LB+L3"), ("{TAB} or {ESC}", "LB+D-pad")] { src = src.replace(from, to); }
         for n in 1..=8 { src = src.replace(&format!("{{F}}+{n}"), "LB+D-pad"); }      // F+1…8 a page: the page map
     }
     let mut out = String::new();
@@ -200,7 +200,7 @@ fn key_named(inner: &str, keys: &KeyMap, pad: bool) -> Option<String> {
     Some(match c {
         'D' => "A", 'X' => "B", 'S' => "X", 'F' => "Y", 'V' => "RB", 'C' | 'G' => "LT", 'B' => "RT", 'A' => "LB", 'Z' => "RB+B",
         'U' => "L-stick ←", 'P' => "L-stick →", 'I' => "L-stick ↓", 'O' => "L-stick ↑", 'N' | 'M' => "LB+D-pad",
-        'J' | 'K' | 'L' => "D-pad",
+        'J' | 'K' | 'L' => "D-pad", 'Y' => "Y+L3", 'H' => "X+Y",
         _ => return char_of(keys.physical(k)).map(String::from),
     }.to_string())
 }

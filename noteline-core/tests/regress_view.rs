@@ -85,8 +85,8 @@ fn extremes_in_notes() {
 #[test]
 fn latched_and_odd_scales() {
     let mut app = App::new(Song::demo());
-    app.player.sounding.push(Sounding { midi: 200, rel: -40, vel: 100, t0: 0.5, t1: f64::INFINITY, track: 0, ch: 200, at: Some((0, 0)) });
-    app.player.sounding.push(Sounding { midi: -5, rel: 300, vel: -100, t0: 0.5, t1: f64::INFINITY, track: 15, ch: 3, at: None });
+    app.player.sounding.push(Sounding { midi: 200, rel: -40, vel: 100, t0: 0.5, t1: f64::INFINITY, track: 0, ch: 200, at: Some((0, 0)), latch: 0 });
+    app.player.sounding.push(Sounding { midi: -5, rel: 300, vel: -100, t0: 0.5, t1: f64::INFINITY, track: 15, ch: 3, at: None, latch: 0 });
     for s in [0.5f32, 1.0, 1.37, 1.5, 2.0, 2.5, 3.0, 4.0] {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { render(&mut app, 50.0, s); }));
         assert!(r.is_ok(), "scale {s}");
@@ -159,7 +159,7 @@ fn a_recorded_frame_replays_to_the_same_pixels() {
     }
 }
 
-/// The bars view: a note held past its bar's end goes on from the next bar's top (its length bar is drawn there).
+/// The bars view: a note held past its bar's end shows where it ends in the next bar (since 2026-12-28 a dot: it was a bar from the top).
 #[test]
 fn a_long_note_goes_on_into_the_next_bar() {
     let mut a = App::new(Song::metal_demo());
@@ -172,12 +172,12 @@ fn a_long_note_goes_on_into_the_next_bar() {
     let before = render(&mut a, 1.0, 1.0);
     a.song.patterns[p][6].notes.insert(key(12.0), Note { len: len_of_pct(25.0), ..DEFAULT_NOTE });   // ends right on the bar line
     let short = render(&mut a, 1.0, 1.0);
-    // the second bar's length-bar x, from its top to just past step 4
+    // the second bar's length x
     let x = 150 + 186 + 22 + 7;                                          // VX0 + BAR_SP + RX + the bar's middle
     let lit = |c: &Canvas, y: f32| c.buf[y as usize * c.w + x] != c.buf[y as usize * c.w + x - 13];
-    let (y1, y3) = (view::step_y(&a.song, 1.0), view::step_y(&a.song, 3.0));
-    assert!(lit(&before, y1) && lit(&before, y3), "the held note shows at the top of the next bar");
-    assert!(!lit(&short, y1), "a note that ends on the bar line does not");
+    let end = view::step_y(&a.song, 4.0);
+    assert!(lit(&before, end), "the held note's end shows in the next bar");
+    assert!(!lit(&short, end), "a note that ends on the bar line has none there");
     std::fs::create_dir_all("../target/frames").unwrap();
     let mut c = Canvas::new(view::W, view::H, 2.0);
     a.song.patterns[p][6].notes.insert(key(12.0), Note { len: len_of_pct(50.0), ..DEFAULT_NOTE });

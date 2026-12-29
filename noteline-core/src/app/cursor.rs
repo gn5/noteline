@@ -11,16 +11,27 @@ impl App {
         // playback moves the pattern screen (playhead, glows, piano); the pages show it in their piano and SEQ marker,
         // at a lower rate (`frame_due`)
         let shows_play = !self.help.open && matches!(self.focus, Focus::Pattern | Focus::Sequence);
+        let smp = self.smp_moves();                             // (first: it tells the engine which channel to follow)
         shows_play && self.play_moves(now)
             || self.halo_at.is_some_and(|t| now - t < 1.8)          // gone from sight after ~1.76 s
-            || self.focus == Focus::Mixer && !self.help.open && (self.play_moves(now) || (0..=crate::model::MASTER_CH + RIGS as u8).any(|c| crate::sound::meter(&self.shell.meters, c) > 1e-4))
+            || self.focus == Focus::Mixer && !self.help.open && (self.play_moves(now) || self.meters_move(now))
             || self.live_moves(now)
             || self.flow_moves(now)
             || self.plug_moves(now)
-            || self.smp_moves()
+            || smp
             || self.cap_moves()
             || self.rig_moves(now)
             || self.rhythm_moves(now)
+    }
+    /// Some meter shows sound and moves: an engine that stopped (a plugin suspended mid-sound) leaves its meters where they
+    /// were, and the same picture was drawn 60 times a second from then on.
+    pub(super) fn meters_move(&self, now: f64) -> bool {
+        let (mut on, mut sum) = (false, 0u32);
+        for c in 0..=crate::model::MASTER_CH + RIGS as u8 { let m = crate::sound::meter(&self.shell.meters, c); on |= m > 1e-4; sum = sum.wrapping_mul(31).wrapping_add(m.to_bits()); }
+        let (seen, at) = self.mix.seen.get();
+        let at = if sum != seen { now } else { at };
+        self.mix.seen.set((sum, at));
+        on && now - at < 0.3
     }
     /// The multi sound's channel the screen follows (SOUNDS on a multi sound, or its browser), told to the engine;
     /// moving while one of its voices sounds.
@@ -89,14 +100,26 @@ impl App {
         self.snd.live_seen.set((blocks, at, if moves { on & mask } else { seen_on }));
         moves
     }
-    /// Playing, or a note still sounding / fading.
-    pub(super) fn play_moves(&self, now: f64) -> bool { self.player.playing || self.player.sounding.iter().any(|s| now < s.t1 + 0.3) }
+    /// Playing, or a note still sounding / fading, as long as something on this screen shows it.
+    pub(super) fn play_moves(&self, now: f64) -> bool {
+        if self.player.playing && !self.shell.asleep { return true; }
+        // the colour a note leaves (columns, MONO) melts for a while; everything else is gone soon after its end
+        let smears = !self.is_page() && matches!(self.layout, Layout::Columns | Layout::Bars) || self.inner.is_some();
+        // HARM and DRUM without the piano (its light breathes as long as a note is held): a held note's glow settles, then is still
+        let settles = !smears && self.minimal && !self.is_page();
+        self.player.sounding.iter().any(|s| {
+            let end = if smears { crate::player::smear_end(s) } else { s.t1 + 0.35 };
+            now < end && !(settles && now > s.t0 + 1.8 && now < s.t1)
+        })
+    }
     pub(super) fn is_page(&self) -> bool { !self.help.open && matches!(self.focus, Focus::Tracks | Focus::Files | Focus::Sounds | Focus::Mixer | Focus::Setup | Focus::Capture | Focus::Rig(_)) }
     /// Whether to draw a frame now, `since` seconds after the last one: at once while animating, the
     /// SETUP page's CPU meter 4 times a second, else not at all (keys draw by themselves).
     pub fn frame_due(&self, now: f64, since: f64) -> bool {
-        self.shell.redraw.take() || self.animating(now) || (self.focus == Focus::Setup && since >= 0.25)
-            || (self.is_page() && self.play_moves(now) && since >= 0.05)   // the pages' piano and SEQ marker while playing: 20 a second
+        // playback started or stopped by itself (a host, in a rest): one frame, so the playhead comes and goes
+        let playing = (self.player.playing, self.rhythm.as_ref().is_some_and(|r| r.player.playing));
+        self.shell.redraw.take() || self.shell.play_seen.replace(playing) != playing || self.animating(now) || (self.focus == Focus::Setup && since >= 0.25)
+            || (self.is_page() && self.play_moves(now) && since >= 0.045)   // the pages' piano and SEQ marker while playing: 20 a second (every third tick of the timer, a little under it)
     }
     pub fn view_slot(&self) -> usize { if let Some(p) = self.program_slot() { return p; } self.seq_cur.min(self.song.seq.len() - 1) }
     /// The bars view and the overview: the first slot of the six cells shown (they page by six, by six × the bars each

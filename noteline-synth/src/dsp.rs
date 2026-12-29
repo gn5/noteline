@@ -187,7 +187,7 @@ enum Stage { #[default] Idle, Attack, Decay, Release }
 
 /// Attack (linear), decay to sustain and release (exponential). Retriggering starts from where it is.
 #[derive(Clone, Copy, Default)]
-pub struct Adsr { stage: Stage, level: f32, from: f32 }
+pub struct Adsr { stage: Stage, pub(crate) level: f32, from: f32 }
 impl Adsr {
     pub fn active(&self) -> bool { self.stage != Stage::Idle }
     pub fn trigger(&mut self) { self.stage = Stage::Attack; }
@@ -217,7 +217,7 @@ impl Adsr {
 /// A channel's amp, stereo: high-pass (tightens the low end before the gain), drive into an asymmetric
 /// soft clipper run at twice the sample rate, a DC blocker, mid scoop, presence and a two-stage
 /// low-pass (the speaker cabinet).
-pub struct Amp { hp: [Biquad; 2], scoop: [Biquad; 2], pres: [Biquad; 2], lp1: [Biquad; 2], lp2: [Biquad; 2], /** BODY: its knee, two sharp shelves a side (off: not run) */ body: [[Biquad; 2]; 2], pub(crate) body_set: super::Bell, /** where the knee is now (Hz; 0: nowhere yet), samples until it is looked at again */ knee: f32, knee_n: u8, dc: [(f32, f32); 2], prev: [f32; 2], drive: f32 }
+pub struct Amp { hp: [Biquad; 2], scoop: [Biquad; 2], pres: [Biquad; 2], lp1: [Biquad; 2], lp2: [Biquad; 2], /** BODY: its knee, two sharp shelves a side (off: not run) */ body: [[Biquad; 2]; 2], pub(crate) body_set: super::Bell, /** where the knee is now (Hz; 0: nowhere yet), samples until it is looked at again */ knee: f32, knee_n: u8, /** the DC blocker's coefficient (38 Hz at any rate) */ dck: f32, dc: [(f32, f32); 2], prev: [f32; 2], drive: f32 }
 
 impl Amp {
     pub(crate) fn new(sr: f32, t: &super::Tone) -> Amp {
@@ -228,7 +228,7 @@ impl Amp {
             lp1: [Biquad::lowpass(t.cab_lp, 0.7, sr); 2],
             lp2: [Biquad::lowpass(t.cab_lp * 1.4, 0.6, sr); 2],
             body: [[Biquad::knee(t.x.body.hz, -0.5 * t.x.body.db, sr); 2]; 2], body_set: t.x.body, knee: 0.0, knee_n: 0,
-            dc: [(0.0, 0.0); 2], prev: [0.0; 2], drive: t.drive,
+            dck: 0.995f32.powf(48000.0 / sr), dc: [(0.0, 0.0); 2], prev: [0.0; 2], drive: t.drive,
         }
     }
     /// New settings, the filters keeping their state.
@@ -259,7 +259,7 @@ impl Amp {
             let v = 0.5 * (shape(mid) + shape(s));
             self.prev[i] = s;
             let (px, py) = self.dc[i];
-            let d = v - px + 0.995 * py;                            // DC blocker
+            let d = v - px + self.dck * py;                         // DC blocker
             self.dc[i] = (v, d);
             let d = if self.body_set.db > 0.0 { let [a, b] = &mut self.body[i]; b.run(a.run(d)) } else { d };
             *o = self.lp2[i].run(self.lp1[i].run(self.pres[i].run(self.scoop[i].run(d))));
@@ -271,20 +271,35 @@ impl Amp {
 /// Delays under this (ms) make one note wide rather than repeat it: STEP BACK leaves them.
 const NEAR: f32 = 150.0;
 
+/// A delay time that fits in a line of `n` samples: half of it (a quarter …) when it is longer, so it stays on the beat.
+fn fits(mut secs: f32, n: usize, sr: f32) -> f32 { while (secs * sr) as usize >= n { secs *= 0.5; } secs }
+
 /// A stereo delay, up to 2 s: ping-pong (`mode` 0: in on the left, each repeat bouncing across), stereo (1: each
 /// side repeats on its own side) or mono (2: both sides summed, the repeats in the middle).
-pub struct Delay { l: Vec<f32>, r: Vec<f32>, w: usize, z: (f32, f32), ph: (f32, f32), hp: [f32; 4], cur: f32, /** a patch's place (`tick_bands`), its MIX, and what they make of the note and of the delays (`Patch::balance`) */ bal: (u8, f32, f32, f32), /** each of its eight delays' loop filter */ bz: [f32; 8], /** and how loud it is left and right */ side: [(f32, f32); 8], /** the eight lines' input (their short ones read it), its place, each line's sweep, each long line's loop filter, the mode it was last in */ near: Vec<f32>, nw: usize, sweep: [f32; 8], lz: [f32; 4], was: u8 }
+pub struct Delay { /** something went in since it was emptied */ used: bool, l: Vec<f32>, r: Vec<f32>, w: usize, z: (f32, f32), ph: (f32, f32), hp: [f32; 4], cur: f32, /** the plain delay's length (samples; 0: none yet), the one before it and how much of that is left (1..0) */ len: (usize, usize, f32), /** a patch's place (`tick_bands`), its MIX, and what they make of the note and of the delays (`Patch::balance`) */ bal: (u8, f32, f32, f32), /** each of its eight delays' loop filter */ bz: [f32; 8], /** and how loud it is left and right */ side: [(f32, f32); 8], /** the eight lines' input (their short ones read it), its place, each line's sweep, each long line's loop filter, the mode it was last in */ near: Vec<f32>, nw: usize, sweep: [f32; 8], lz: [f32; 4], was: u8 }
 impl Delay {
-    pub fn new(sr: f32) -> Delay { let n = (sr * 2.0) as usize + 1; Delay { l: vec![0.0; n], r: vec![0.0; n], w: 0, z: (0.0, 0.0), ph: (0.0, 0.0), hp: [0.0; 4], cur: 0.0, near: vec![0.0; (sr * 0.13) as usize + 2], nw: 0, sweep: [0.0; 8], lz: [0.0; 4], was: 0, bal: (0, 0.0, 1.0, 0.0), bz: [0.0; 8], side: [(0.0, 0.0); 8] } }
+    /// Not on now: emptied once, so what was in it doesn't come back when it is on again.
+    pub fn empty(&mut self) { if self.used { self.clear(); } }
+    pub fn new(sr: f32) -> Delay { let n = (sr * 2.0) as usize + 1; Delay { used: false, l: vec![0.0; n], r: vec![0.0; n], w: 0, z: (0.0, 0.0), ph: (0.0, 0.0), hp: [0.0; 4], cur: 0.0, len: (0, 0, 0.0), near: vec![0.0; (sr * 0.13) as usize + 2], nw: 0, sweep: [0.0; 8], lz: [0.0; 4], was: 0, bal: (0, 0.0, 1.0, 0.0), bz: [0.0; 8], side: [(0.0, 0.0); 8] } }
     /// Empty again (its buffers kept).
-    pub fn clear(&mut self) { self.near.fill(0.0); self.bz = [0.0; 8]; self.lz = [0.0; 4]; self.l.fill(0.0); self.r.fill(0.0); self.w = 0; self.z = (0.0, 0.0); self.hp = [0.0; 4]; self.cur = 0.0; self.nw = 0; }
+    pub fn clear(&mut self) { if self.used { self.near.fill(0.0); self.l.fill(0.0); self.r.fill(0.0); self.used = false; } self.bz = [0.0; 8]; self.lz = [0.0; 4]; self.w = 0; self.z = (0.0, 0.0); self.hp = [0.0; 4]; self.cur = 0.0; self.nw = 0; self.len = (0, 0, 0.0); }
     pub fn tick(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, mode: u8) -> (f32, f32) {
         if self.was != 0 { self.clear(); self.was = 0; }
+        self.used = true;
         let fb = fb.min(0.95);   // FEEDBACK goes to 105 % for the BBD's DRIVE; the clean delay stops short of running away
         let n = self.l.len();
+        let secs = fits(secs, n, sr);
         let d = ((secs * sr) as usize).clamp(1, n - 1);
-        let ri = (self.w + n - d) % n;
-        let (ol, or) = (self.l[ri], self.r[ri]);
+        // a new length (TIME, the tempo): what is read crosses over to it in 15 ms (it jumped: a click); another one waits for that
+        if self.len.0 == 0 { self.len = (d, d, 0.0); }
+        if self.len.2 <= 0.0 && d != self.len.0 { self.len = (d, self.len.0, 1.0); }
+        let ri = (self.w + n - self.len.0) % n;
+        let (mut ol, mut or) = (self.l[ri], self.r[ri]);
+        if self.len.2 > 0.0 {
+            let (k, was) = (self.len.2 * self.len.2 * (3.0 - 2.0 * self.len.2), (self.w + n - self.len.1) % n);
+            (ol, or) = (ol + k * (self.l[was] - ol), or + k * (self.r[was] - or));
+            self.len.2 -= 1.0 / (0.015 * sr);
+        }
         match mode {
             1 => { self.l[self.w] = x + ol * fb; self.r[self.w] = y + or * fb; }
             2 => { let m = (x + y) * 0.5 + ol * fb; self.l[self.w] = m; self.r[self.w] = m; }
@@ -302,8 +317,10 @@ impl Delay {
     #[allow(clippy::too_many_arguments)]
     pub fn tick_bbd(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, mode: u8, bbd: crate::Bbd) -> (f32, f32) {
         if self.was != 0 { self.clear(); self.was = 0; }
+        self.used = true;
         let crate::Bbd { tone, spread, wow, drive } = bbd;
         let n = self.l.len();
+        let secs = fits(secs, n, sr);
         let fb = fb.min(0.95 + 0.1 * drive);
         self.cur = if self.cur <= 0.0 { secs } else { self.cur + (secs - self.cur) * (1.0 - (-1.0 / (0.15 * sr)).exp()) };
         self.ph = ((self.ph.0 + 0.6 / sr).fract(), (self.ph.1 + 0.13 / sr).fract());
@@ -341,6 +358,7 @@ impl Delay {
     pub fn tick_eight(&mut self, x: f32, y: f32, secs: f32, fb: f32, sr: f32, chorus: bool, tone: f32, wow: f32, far: f32) -> (f32, f32) {
         let mode = 3 + chorus as u8;
         if self.was != mode { self.clear(); self.was = mode; }
+        self.used = true;
         let e = &EIGHT[chorus as usize];
         let m = (x + y) * 0.5;
         let nn = self.near.len();
@@ -385,6 +403,7 @@ impl Delay {
     #[allow(clippy::too_many_arguments)]
     pub fn tick_bands(&mut self, x: f32, y: f32, mode: u8, p: &delays::Patch, mix: f32, sr: f32, tone: f32, wow: f32, far: f32, sides: bool) -> (f32, f32) {
         if self.was != mode { self.clear(); self.was = mode; for (s, b) in self.side.iter_mut().zip(p.bands) { *s = b.sides(); } }
+        self.used = true;
         if (self.bal.0, self.bal.1) != (mode, mix) { let (d, w) = p.balance(mix); self.bal = (mode, mix, d, w); }
         let m = (x + y) * 0.5;
         let part = self.l.len() / 4;

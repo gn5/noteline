@@ -60,6 +60,7 @@ extern "C" {}
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: Option<extern "C" fn(*mut c_void, *const c_void, usize)>) -> *const c_void;
     fn CGColorSpaceRetain(s: *const c_void) -> *const c_void;
     fn CGImageCreate(w: usize, h: usize, bpc: usize, bpp: usize, row: usize, space: *const c_void, info: u32,
@@ -146,6 +147,8 @@ struct Ctx {
     stats_at: Instant,
     /// when the timer last looked for new game controllers
     pad_poll_at: Instant,
+    /// the window was hidden at the last tick: what it shows is drawn afresh when it is back
+    hidden: bool,
 }
 
 impl Ctx {
@@ -353,7 +356,8 @@ unsafe fn tick_frame(this: Id, ctx: &mut Ctx) {
         if rep { ctx.host.after_key(); msg![(); this, b"setNeedsDisplay:\0", YES => Bool]; }
         // hidden (another Space, minimised, covered): nothing to draw for
         let win = msg![Id; this, b"window\0"];
-        if !win.is_null() && msg![u64; win, b"occlusionState\0"] & 2 == 0 { return; }
+        if !win.is_null() && msg![u64; win, b"occlusionState\0"] & 2 == 0 { ctx.hidden = true; return; }
+        if std::mem::take(&mut ctx.hidden) { msg![(); this, b"setNeedsDisplay:\0", YES => Bool]; }
         let since = ctx.drawn_at.elapsed().as_secs_f64();
         let mut due = false;
         ctx.host.with_app(&mut |a, now| due = a.frame_due(now, since));
@@ -415,6 +419,28 @@ extern "C" fn key_up(this: Id, _cmd: Sel, ev: Id) {
         }
     }
 }
+/// The window loses the keyboard (Cmd+Tab, a click on another window): macOS sends its key-ups elsewhere from here on, and the
+/// view stays first responder, so `resignFirstResponder` never comes. Every key and button goes up.
+extern "C" fn resign_key_window(this: Id, _cmd: Sel) {
+    unsafe {
+        with_ctx(ctx_ptr(this), Nested::ReleaseAfter, |ctx| { ctx.release_all(); ctx.host.after_key(); });
+        msg![(); this, b"setNeedsDisplay:\0", YES => Bool];
+    }
+}
+/// Cmd came up: a key let go while it was down sent no key-up, so the ones no longer down on the keyboard go up now.
+extern "C" fn flags_changed(this: Id, _cmd: Sel, ev: Id) {
+    unsafe {
+        if msg![u64; ev, b"modifierFlags\0"] & NSCommand == 0 {
+            with_ctx(ctx_ptr(this), Nested::Skip, |ctx| {
+                if !ctx.native_keys { return; }
+                let gone: Vec<Key> = ctx.down.iter().copied().filter(|k| !(0..128u16).any(|c| mac_key(c) == Some(*k) && CGEventSourceKeyState(0, c))).collect();
+                for k in gone { ctx.key_up(k); }
+            });
+            msg![(); this, b"setNeedsDisplay:\0", YES => Bool];
+        }
+        pass_on(this, ev, b"flagsChanged:\0");
+    }
+}
 extern "C" fn resign_first_responder(this: Id, _cmd: Sel) -> Bool {
     unsafe { with_ctx(ctx_ptr(this), Nested::ReleaseAfter, |ctx| ctx.release_all()); }
     YES
@@ -435,6 +461,8 @@ fn view_class() -> Id {
         add(b"acceptsFirstResponder\0", yes as *const c_void, b"c@:\0");
         add(b"acceptsFirstMouse:\0", yes as *const c_void, b"c@:@\0");
         add(b"resignFirstResponder\0", resign_first_responder as *const c_void, b"c@:\0");
+        add(b"resignKeyWindow\0", resign_key_window as *const c_void, b"v@:\0");
+        add(b"flagsChanged:\0", flags_changed as *const c_void, b"v@:@\0");
         add(b"mouseDown:\0", mouse_down as *const c_void, b"v@:@\0");
         add(b"viewDidMoveToWindow\0", did_move_to_window as *const c_void, b"v@:\0");
         add(b"keyDown:\0", key_down as *const c_void, b"v@:@\0");
@@ -455,7 +483,7 @@ impl NotelineView {
     /// Main thread only (AppKit).
     pub unsafe fn new(host: Box<dyn Host>, w: f64, h: f64) -> Option<NotelineView> {
         let trace = std::env::var_os("NOTELINE_TRACE").is_some();
-        let ctx = Box::into_raw(Box::new(Ctx { host, canvas: Canvas::new(view::W, view::H, 2.0), pool: Pool::default(), native_keys: false, down: vec![], trace, key_at: None, drawn_at: Instant::now(), stats: (0, 0.0, 0.0, 0.0), stats_at: Instant::now(), pad_poll_at: Instant::now() }));
+        let ctx = Box::into_raw(Box::new(Ctx { host, canvas: Canvas::new(view::W, view::H, 2.0), pool: Pool::default(), native_keys: false, down: vec![], trace, key_at: None, drawn_at: Instant::now(), stats: (0, 0.0, 0.0, 0.0), stats_at: Instant::now(), pad_poll_at: Instant::now(), hidden: false }));
         let ns = msg![Id; msg![Id; view_class(), b"alloc\0"], b"initWithFrame:\0", CGRect { x: 0.0, y: 0.0, w, h } => CGRect];
         if ns.is_null() { drop(Box::from_raw(ctx)); return None; }
         set_ctx(ns, ctx);
@@ -496,8 +524,8 @@ impl Drop for NotelineView {
             gamepad::remove_view(self.ns);
             msg![(); self.ns, b"removeFromSuperview\0"];
             msg![(); self.ns, b"release\0"];
-            let ctx = Box::from_raw(self.ctx);
-            guard((), || ctx.host.with_app(&mut |a, _| for k in &ctx.down { a.key_up(*k); }));
+            let mut ctx = Box::from_raw(self.ctx);
+            guard((), || ctx.release_all());                   // keys and pad buttons: none stays held in the app
         }
     }
 }

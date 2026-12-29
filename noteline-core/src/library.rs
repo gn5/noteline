@@ -37,7 +37,9 @@ pub fn edit_name(name: &mut Vec<char>, pos: &mut usize, dx: i32, dy: i32, max: u
 pub struct SongInfo { pub bpm: f64, pub slots: usize, pub patterns: usize, pub columns: usize }
 
 #[derive(Clone, Debug)]
-pub struct Entry { pub kind: EntryKind, pub name: String, pub path: PathBuf, pub modified: Option<SystemTime>, pub info: Option<SongInfo> }
+pub struct Entry { pub kind: EntryKind, pub name: String, pub path: PathBuf, pub modified: Option<SystemTime>, pub info: Option<SongInfo>,
+    /// Its file was read (a big folder's songs come in while it is on screen: `Reading`); `info` None then: not a song.
+    pub read: bool }
 
 /// `~/Documents/Noteline`.
 pub fn default_root() -> PathBuf {
@@ -90,22 +92,67 @@ fn info_of(path: &Path) -> Option<SongInfo> {
     Some(SongInfo { bpm: s.bpm, slots: s.seq.len(), patterns: s.patterns.len(), columns: s.tracks.len() })
 }
 
-/// The folders and songs in `dir` (hidden ones left out), ".." first when below `root`.
-pub fn list(dir: &Path, root: &Path, sort: Sort) -> Vec<Entry> {
+/// What was read of each song file, with its date and size then: it is read again only once they change.
+pub type Infos = std::collections::HashMap<PathBuf, Known>;
+type Known = (Option<SystemTime>, u64, Option<SongInfo>);
+
+/// How much of a folder's songs is read before it shows (a few ms: 30 or so usual songs); the rest while it is on screen.
+const READ_FIRST: u64 = 400_000;
+
+/// Songs being read by a thread, in the order they are listed: `take` what is in so far. Dropped (another folder): it stops.
+pub struct Reading(std::sync::mpsc::Receiver<(PathBuf, Known)>);
+impl Reading {
+    /// The songs not read yet in `entries` (None: all are).
+    pub fn start(entries: &[Entry]) -> Option<Reading> {
+        let left: Vec<PathBuf> = entries.iter().filter(|e| !e.read).map(|e| e.path.clone()).collect();
+        if left.is_empty() { return None; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || for p in left {
+            let k = std::panic::catch_unwind(|| read(&p)).unwrap_or((None, 0, None));
+            if tx.send((p, k)).is_err() { return; }
+        });
+        Some(Reading(rx))
+    }
+    /// What came in since, into `entries` and `known`: whether anything did, and whether there may be more.
+    pub fn take(&self, entries: &mut [Entry], known: &mut Infos) -> (bool, bool) {
+        let mut any = false;
+        loop {
+            match self.0.try_recv() {
+                Ok((p, k)) => {
+                    if let Some(e) = entries.iter_mut().find(|e| e.path == p) { (e.info, e.read) = (k.2.clone(), true); }
+                    known.insert(p, k);
+                    any = true;
+                }
+                Err(e) => return (any, e == std::sync::mpsc::TryRecvError::Empty),
+            }
+        }
+    }
+}
+fn stamp(path: &Path) -> (Option<SystemTime>, u64) { std::fs::metadata(path).map_or((None, 0), |m| (m.modified().ok(), m.len())) }
+/// A song file as it is now (its date first: changed while it is read, it is read again next time).
+fn read(path: &Path) -> Known { let (d, s) = stamp(path); (d, s, info_of(path)) }
+
+/// The folders and songs in `dir` (hidden ones left out), ".." first when below `root`. `known`: the songs read before (each
+/// visit, sort or copy read the whole folder again, the app waiting: a quarter of a second for 200 big songs). The first
+/// songs listed are read here, the others left for `Reading`.
+pub fn list(dir: &Path, root: &Path, sort: Sort, known: &mut Infos) -> Vec<Entry> {
     let (mut folders, mut songs) = (vec![], vec![]);
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let path = e.path();
             let name = e.file_name().to_string_lossy().to_string();
             if name.starts_with('.') && !(name == TRASH && dir == root) { continue; }   // the trash shows, to get songs back
-            let modified = e.metadata().ok().and_then(|m| m.modified().ok());
+            let meta = e.metadata().ok();
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
             if path.is_dir() {
                 let name = if name == TRASH { "trash".to_string() } else { name };
-                folders.push(Entry { kind: EntryKind::Folder, name, path, modified, info: None });
+                folders.push(Entry { kind: EntryKind::Folder, name, path, modified, info: None, read: true });
             } else if path.extension().is_some_and(|x| x == EXT) {
                 let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(name);
-                let info = info_of(&path);
-                songs.push(Entry { kind: EntryKind::Song, name: stem, path, modified, info });
+                let size = meta.map_or(0, |m| m.len());
+                let info = known.get(&path).filter(|(d, s, _)| d.is_some() && *d == modified && *s == size).map(|k| k.2.clone());
+                let read = info.is_some();
+                songs.push(Entry { kind: EntryKind::Song, name: stem, path, modified, info: info.flatten(), read });
             }
         }
     }
@@ -114,9 +161,18 @@ pub fn list(dir: &Path, root: &Path, sort: Sort) -> Vec<Entry> {
         Sort::Name => songs.sort_by(|a, b| natural_cmp(&a.name, &b.name)),
         Sort::Recent => songs.sort_by(|a, b| b.modified.cmp(&a.modified).then(natural_cmp(&a.name, &b.name))),
     }
+    let mut left = READ_FIRST;
+    for e in songs.iter_mut().filter(|e| !e.read) {
+        let size = stamp(&e.path).1.max(4000);
+        if size > left { break; }
+        left -= size;
+        let k = read(&e.path);
+        (e.info, e.read) = (k.2.clone(), true);
+        known.insert(e.path.clone(), k);
+    }
     let mut out = vec![];
     if dir != root {
-        if let Some(up) = dir.parent() { out.push(Entry { kind: EntryKind::Up, name: "..".into(), path: up.to_path_buf(), modified: None, info: None }); }
+        if let Some(up) = dir.parent() { out.push(Entry { kind: EntryKind::Up, name: "..".into(), path: up.to_path_buf(), modified: None, info: None, read: true }); }
     }
     out.extend(folders);
     out.extend(songs);
@@ -126,9 +182,12 @@ pub fn list(dir: &Path, root: &Path, sort: Sort) -> Vec<Entry> {
 /// Write a song (to a temporary file first, then moved into place, so a crash never leaves half a file).
 pub fn save(path: &Path, song: &Song) -> io::Result<()> {
     if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
-    let tmp = path.with_extension("song-tmp");
-    std::fs::write(&tmp, song.to_text())?;
-    std::fs::rename(&tmp, path)
+    // (a short name of its own: the song's may be as long as names go)
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(".save-tmp-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let done = std::fs::write(&tmp, song.to_text()).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() { let _ = std::fs::remove_file(&tmp); }
+    done
 }
 
 pub fn load(path: &Path) -> Option<Song> { Song::from_text(&std::fs::read_to_string(path).ok()?) }
@@ -173,6 +232,8 @@ pub const KEEP_AUTOSAVES: usize = 200;
 pub fn autosave(root: &Path, stem: &str, song: &Song) -> io::Result<Option<PathBuf>> {
     let dir = root.join(AUTOSAVES);
     std::fs::create_dir_all(&dir)?;
+    // room for " 2" and the ending: a file's name is 255 bytes at most, and a song's own may be nearly that
+    let stem = &stem[..(0..=stem.len().min(200)).rev().find(|i| stem.is_char_boundary(*i)).unwrap_or(0)];
     let copies = || {
         let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == EXT))

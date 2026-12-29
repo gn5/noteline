@@ -37,13 +37,30 @@ pub struct State {
     clock_at: Instant,
     sample_rate: f64,
     samples: u64,
-    /// Following the host's transport (start / stop / jumps / count-in / loops / loads: noteline-core's `transport`).
-    tr: Transport<()>,
+    /// Whether the host's transport was playing in the last block.
+    host_playing: bool,
 }
 
 impl State {
-    /// The audio clock as seen from the main thread: the last block's time plus the time since.
-    pub fn now(&self) -> f64 { self.clock_base + self.clock_at.elapsed().as_secs_f64().min(1.0) }
+    /// The audio clock as seen from the main thread: the last block's time plus the time since. While the host plays, its
+    /// blocks lead (an offline render may be slow: no more than a second past the last one); else it goes on without them
+    /// (a host that suspends a silent plugin: a held button repeats, a glow fades), and the next block jumps to it.
+    pub fn now(&self) -> f64 {
+        let since = self.clock_at.elapsed().as_secs_f64();
+        self.clock_base + if self.host_playing { since.min(1.0) } else { since }
+    }
+    /// No block for a second: nothing of a playback sounds or moves.
+    pub fn asleep(&self) -> bool { self.clock_at.elapsed().as_secs_f64() > 1.0 }
+}
+
+/// What a block needs even when the editor has the app: where its notes go, and which it already has for a moment ahead
+/// (`Transport::skip`). Locked after `State`, never before it.
+struct Play {
+    /// Following the host's transport (start / stop / jumps / count-in / loops / loads: noteline-core's `transport`).
+    tr: Transport<()>,
+    /// When the next block starts (the audio clock), and the sample rate.
+    next: f64,
+    rate: f64,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -59,7 +76,8 @@ struct Plugin {
     controller: *const IEditControllerVtbl,
     refs: AtomicU32,
     shared: Shared,
-    /// Samples of blocks skipped because the editor held the lock (added to the clock on the next one).
+    play: Mutex<Play>,
+    /// Samples of blocks played without the app because the editor held the lock (added to the clock on the next one).
     missed: AtomicU64,
     /// The sample rate, read without the lock (how long a block may wait for it).
     rate: AtomicU32,
@@ -88,12 +106,12 @@ impl Plugin {
         app.shell.bpm_editable = false; // tempo comes from the host
         app.use_keys_file(noteline_core::library::default_root().join(".keys"));   // keys remapped on the help page, as in the app
         let shared = Arc::new(Mutex::new(State {
-            app, clock_base: 0.0, clock_at: Instant::now(), sample_rate: 44100.0, samples: 0,
-            tr: { let mut t = Transport::new(); t.beside_out = !cfg!(feature = "sound"); t },
+            app, clock_base: 0.0, clock_at: Instant::now(), sample_rate: 44100.0, samples: 0, host_playing: false,
         }));
+        let play = Mutex::new(Play { tr: { let mut t = Transport::new(); t.beside_out = !cfg!(feature = "sound"); t }, next: 0.0, rate: 44100.0 });
         Box::into_raw(Box::new(Plugin {
             component: &COMPONENT_VTBL, processor: &PROCESSOR_VTBL, controller: &CONTROLLER_VTBL,
-            refs: AtomicU32::new(1), shared, missed: AtomicU64::new(0), rate: AtomicU32::new(44100),
+            refs: AtomicU32::new(1), shared, play, missed: AtomicU64::new(0), rate: AtomicU32::new(44100),
             #[cfg(feature = "sound")]
             synth: Mutex::new(None),
         }))
@@ -115,6 +133,7 @@ impl Plugin {
         *obj = p;
         kResultOk
     }
+    fn play(&self) -> MutexGuard<'_, Play> { self.play.lock().unwrap_or_else(|e| e.into_inner()) }
     fn add_ref(&self) -> u32 { self.refs.fetch_add(1, Ordering::Relaxed) + 1 }
     /// Drops a reference; the last one frees the plugin. By a raw pointer: no reference to it may be alive then.
     unsafe fn release(p: *const Plugin) -> u32 {
@@ -168,8 +187,8 @@ unsafe extern "C" fn set_active(this: *mut c_void, state: TBool) -> TResult {
 fn host_stopped(plugin: &Plugin) {
     let mut s = lock(&plugin.shared);
     let now = s.now();
-    let st = &mut *s;
-    st.tr.host_stopped(&mut st.app, now);
+    s.host_playing = false;
+    plugin.play().tr.host_stopped(&mut s.app, now);
 }
 unsafe extern "C" fn set_state(this: *mut c_void, stream: *mut IBStream) -> TResult {
     if stream.is_null() { return kInvalidArgument; }
@@ -189,7 +208,9 @@ unsafe extern "C" fn set_state(this: *mut c_void, stream: *mut IBStream) -> TRes
 unsafe extern "C" fn get_state(this: *mut c_void, stream: *mut IBStream) -> TResult {
     if stream.is_null() { return kInvalidArgument; }
     guard(kInternalError, || {
-        let mut text = { let s = lock(&from_component(this).shared); let r = s.app.rhythm_save(); let t = s.app.song.to_text(); t + &r.map_or(String::new(), |r| r.lines()) };
+        // (cheap copies under the lock: a big song's text takes a millisecond, more than a block may wait)
+        let (song, rhythm) = { let s = lock(&from_component(this).shared); (s.app.song.clone(), s.app.rhythm_save()) };
+        let mut text = song.to_text() + &rhythm.map_or(String::new(), |r| r.lines());
         if !text.ends_with('\n') { text.push('\n'); }
         if IBStream::write_all(stream, text.as_bytes()) { kResultOk } else { kResultFalse }
     })
@@ -223,6 +244,7 @@ unsafe extern "C" fn setup_processing(this: *mut c_void, setup: *mut ProcessSetu
         if sr > 0.0 {
             let plugin = from_processor(this);
             lock(&plugin.shared).sample_rate = sr;
+            plugin.play().rate = sr;
             plugin.rate.store(sr as u32, Ordering::Relaxed);
             #[cfg(feature = "sound")]
             sound::prepare(plugin, sr, _max.max(0) as usize);
@@ -261,38 +283,14 @@ unsafe fn process_block(plugin: &Plugin, d: &mut ProcessData) -> TResult {
             bus.silenceFlags = (1u64 << bus.numChannels.clamp(0, 63)) - 1;
         }
     }
+    // no samples (a host flushing parameters): nothing to play, and what is due stays for the next real block
+    if n == 0 { return kResultOk; }
 
     // the editor holds the lock for an instant (a key, a frame's drawing calls: ~0.05 ms, 60 times a second while it
     // plays): waited for, a quarter of the block at most (a host rendering offline has the time: longer), else this
-    // block's MIDI goes out at the start of the next one, late, and the clock keeps counting
+    // block plays what the player already had for it, and the clock keeps counting
     let rate = plugin.rate.load(Ordering::Relaxed).max(8000) as f64;
     let budget = if d.processMode == kOffline { 0.5 } else { n as f64 / rate / 4.0 };
-    let mut s = match lock_within(&plugin.shared, std::time::Duration::from_secs_f64(budget)) {
-        Some(g) => g,
-        None => {
-            plugin.missed.fetch_add(n as u64, Ordering::Relaxed);
-            #[cfg(feature = "sound")]
-            sound::render(plugin, d, n, false);                // the sound goes on; this block's notes come in the next
-            return kResultOk;
-        }
-    };
-    let missed = plugin.missed.swap(0, Ordering::Relaxed);
-    s.samples += missed;
-    let sr = s.sample_rate;
-    // blocks skipped while the editor held the lock: the host moved on by them, so no jump
-    if missed > 0 { s.tr.skipped(missed as f64 / sr); }
-
-    // the audio clock: samples processed. If the host stopped calling us for a while, jump ahead
-    // so the clock never runs behind what the editor has already seen.
-    let mut start = s.samples as f64 / sr;
-    let gap = s.clock_base + s.clock_at.elapsed().as_secs_f64();
-    // (not while the host plays: its position leads then, and a slow offline render must keep the host's time)
-    if gap > start + 0.25 && !s.tr.host_playing() { s.samples = (gap * sr) as u64; start = s.samples as f64 / sr; }
-    let end = start + n as f64 / sr;
-    s.clock_base = start;
-    s.clock_at = Instant::now();
-    s.samples += n as u64;
-
     // the host's transport this block
     let host = d.processContext.as_ref().map(|ctx| HostPos {
         playing: ctx.state & kPlaying != 0,
@@ -300,30 +298,82 @@ unsafe fn process_block(plugin: &Plugin, d: &mut ProcessData) -> TResult {
         tempo: (ctx.state & kTempoValid != 0).then_some(ctx.tempo),
         cycle: (ctx.state & kCycleActive != 0).then_some((ctx.cycleStartMusic, ctx.cycleEndMusic)),
     });
-    // follow it, schedule ahead (a long block, e.g. an offline bounce, to its end), and take what falls inside this
+    let mut s = match lock_within(&plugin.shared, std::time::Duration::from_secs_f64(budget)) {
+        Some(g) => g,
+        None => {
+            plugin.missed.fetch_add(n as u64, Ordering::Relaxed);
+            let mut p = plugin.play();
+            let (sr, start) = (p.rate, p.next);
+            let end = start + n as f64 / sr;
+            p.next = end;
+            #[cfg(feature = "sound")]
+            let mut snd = sound::held(plugin);
+            if p.tr.goes_on(host.as_ref(), n as f64 / sr) {
+                p.tr.skip(start, end, 0.5 / sr, 0.0, |_e| {
+                    #[cfg(feature = "sound")]
+                    if snd.as_ref().is_some_and(|s| s.synth.takes(&_e.msg)) { return Some(()); }
+                    None
+                });
+            } else { p.tr.hush(n as f64 / sr); }               // (started, stopped, jumped: its notes come in the next)
+            #[cfg(feature = "sound")]
+            if let Some(sn) = snd.as_mut() { sn.take(&p.tr, start, sr, n); }
+            #[cfg(feature = "sound")]
+            drop(snd);
+            send_events(d, &p.tr.out, start, sr, n);
+            drop(p);
+            #[cfg(feature = "sound")]
+            sound::render(plugin, d, n);
+            return kResultOk;
+        }
+    };
+    // (the transport heard of them as they were played)
+    let missed = plugin.missed.swap(0, Ordering::Relaxed);
+    s.samples += missed;
+    let sr = s.sample_rate;
+
+    // the audio clock: samples processed. If the host stopped calling us for a while, jump ahead
+    // so the clock never runs behind what the editor has already seen.
+    let mut start = s.samples as f64 / sr;
+    let gap = s.clock_base + s.clock_at.elapsed().as_secs_f64();
+    // (not while the host plays: its position leads then, and a slow offline render must keep the host's time)
+    // (a run of our own waited meanwhile: `Player::waited`)
+    if gap > start + 0.25 && !s.host_playing { s.samples = (gap * sr) as u64; start = s.samples as f64 / sr; }
+    let end = start + n as f64 / sr;
+    s.clock_base = start;
+    s.clock_at = Instant::now();
+    s.samples += n as u64;
+
+    // follow the host, schedule ahead (a long block, e.g. an offline bounce, to its end), and take what falls inside this
     // block: the built-in sounds' channels play here, the rest goes out as MIDI
+    let mut p = plugin.play();
+    p.next = end;
     #[cfg(feature = "sound")]
-    let mut snd = sound::follow(plugin, &s.app);
-    let st = &mut *s;
+    let mut snd = sound::follow(plugin, &s.app, start);
     // Space (the host stopped) starts in the next block, however long or short blocks are
     let lead = n as f64 / sr + 0.003;
-    st.tr.block(&mut st.app, start, end, 0.5 / sr, host.as_ref(), Some(lead), 0.0, |_e| {
+    p.tr.block(&mut s.app, start, end, 0.5 / sr, host.as_ref(), Some(lead), 0.0, |_e| {
         #[cfg(feature = "sound")]
         if snd.as_ref().is_some_and(|s| s.synth.takes(&_e.msg)) { return Some(()); }
         None
     });
+    s.host_playing = p.tr.host_playing();
     #[cfg(feature = "sound")]
-    if let Some(sn) = snd.as_mut() {
-        sn.mine.clear();
-        sn.mine.extend(st.tr.here.iter().map(|(e, _)| ((((e.t - start) * sr).round().max(0.0) as usize).min(n.saturating_sub(1)), e.msg)));
-        sn.beside.take(st.tr.rhythm(), start, n);
-    }
+    if let Some(sn) = snd.as_mut() { sn.take(&p.tr, start, sr, n); }
     #[cfg(feature = "sound")]
     drop(snd);
+    drop(s);
+    send_events(d, &p.tr.out, start, sr, n);
+    drop(p);
+    #[cfg(feature = "sound")]
+    sound::render(plugin, d, n);
+    kResultOk
+}
 
+/// The block's MIDI (from `start`, `n` samples long) handed to the host.
+unsafe fn send_events(d: &mut ProcessData, events: &[noteline_core::player::MidiEvent], start: f64, sr: f64, n: usize) {
     if let Some(out) = d.outputEvents.as_mut() {
         let add = (*out.vtbl).addEvent;
-        for e in &st.tr.out {
+        for e in events {
             let offset = (((e.t - start) * sr).round() as i64).clamp(0, n.saturating_sub(1) as i64) as i32;
             let (status, ch) = (e.msg[0] & 0xF0, (e.msg[0] & 15) as i16);
             let mut ev = Event { busIndex: 0, sampleOffset: offset, ppqPosition: 0.0, flags: 0, type_: 0, body: EventBody { _size: [0; 3] } };
@@ -346,10 +396,6 @@ unsafe fn process_block(plugin: &Plugin, d: &mut ProcessData) -> TResult {
             add(out as *mut IEventList as *mut c_void, &mut ev);
         }
     }
-    drop(s);
-    #[cfg(feature = "sound")]
-    sound::render(plugin, d, n, true);
-    kResultOk
 }
 
 static PROCESSOR_VTBL: IAudioProcessorVtbl = IAudioProcessorVtbl {
@@ -666,26 +712,37 @@ mod sound {
         }
     }
 
+    impl Sound {
+        /// This block's events (from `start`, `n` samples long) for the synth and the RHY page's drums.
+        pub fn take(&mut self, tr: &Transport<()>, start: f64, sr: f64, n: usize) {
+            self.mine.clear();
+            self.mine.extend(tr.here.iter().map(|(e, _)| ((((e.t - start) * sr).round().max(0.0) as usize).min(n.saturating_sub(1)), e.msg)));
+            self.beside.take(tr.rhythm(), start, n);
+        }
+    }
+
+    /// The synth as it is (a block without the app).
+    pub fn held(plugin: &Plugin) -> MutexGuard<'_, Option<Sound>> { plugin.synth.lock().unwrap_or_else(|e| e.into_inner()) }
     /// The synth following the song (patches, tempo, the MIXER meters), locked for this block. None before the
     /// host set up processing: then nothing plays here (its notes go out as MIDI).
-    pub fn follow<'a>(plugin: &'a Plugin, app: &App) -> MutexGuard<'a, Option<Sound>> {
-        let mut g = plugin.synth.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn follow<'a>(plugin: &'a Plugin, app: &App, t0: f64) -> MutexGuard<'a, Option<Sound>> {
+        let mut g = held(plugin);
         if let Some(s) = g.as_mut() {
             s.synth.set_hold(app.player.hold);                    // (CROSSFADE: "hold")
-            s.synth.follow(&app.song);
-            s.beside.follow(app.rhythm_song());
+            let bpm = app.player.bpm_at(&app.song, t0);           // (a tempo column's)
+            s.synth.follow_at(&app.song, bpm);
+            s.beside.follow(app.rhythm_song(), bpm);
             s.synth.share_meters(&app.shell.meters);              // the MIXER page's meters
         }
         g
     }
 
-    /// Render the synth into the first output bus (stereo, 32-bit), with this block's notes (`events`) or none
-    /// (a block whose notes wait for the next one).
-    pub unsafe fn render(plugin: &Plugin, d: &mut ProcessData, n: usize, events: bool) {
+    /// Render the synth into the first output bus (stereo, 32-bit), with this block's notes (`Sound::take`).
+    pub unsafe fn render(plugin: &Plugin, d: &mut ProcessData, n: usize) {
         if n == 0 || d.outputs.is_null() || d.numOutputs < 1 || d.symbolicSampleSize != kSample32 { return; }
         let mut g = plugin.synth.lock().unwrap_or_else(|e| e.into_inner());
         let Some(Sound { synth, beside, mine, mono }) = g.as_mut() else { return };
-        let evs: &[(usize, [u8; 3])] = if events { mine } else { &[] };
+        let evs: &[(usize, [u8; 3])] = mine;
         if evs.is_empty() && !synth.busy() && !beside.busy() { return; }   // quiet: the buffers stay zero, marked silent
         let bus = &mut *d.outputs;
         if bus.channelBuffers.is_null() || bus.numChannels < 1 { return; }

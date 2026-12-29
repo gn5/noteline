@@ -336,7 +336,7 @@ fn trash_is_a_folder_and_saving_from_it_goes_to_the_library() {
     a.file_save(false);
     let f = a.files.file.clone().unwrap();
     let moved = library::trash(&f, &root).unwrap();
-    let names: Vec<String> = library::list(&root, &root, library::Sort::Name).into_iter().map(|e| e.name).collect();
+    let names: Vec<String> = library::list(&root, &root, library::Sort::Name, &mut Default::default()).into_iter().map(|e| e.name).collect();
     assert!(names.contains(&"trash".to_string()), "{names:?}");
     a.files.file = Some(moved);
     a.song.bpm = 100.0;

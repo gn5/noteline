@@ -118,7 +118,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let n = kind - LIVE_LFO + 1;
             let shape = v.get(&format!("l{n}_shape")) as u8;
             let ink = v.ink(v.get(&format!("l{n}_dest")) >= 0.5);
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             // straight shapes by their corners, curves by pieces
             let poly = |c: &mut Canvas, pts: &[(f32, f32)]| for w in pts.windows(2) {
                 c.line(r.at(w[0].0), r.sy(w[0].1), r.at(w[1].0), r.sy(w[1].1), lw, ink);
@@ -131,7 +131,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 6 => {
                     // random: a value held each cycle (four of them, fixed: the shape, not the sound)
                     const R: [f32; 4] = [0.6, -0.35, 0.95, -0.7];
-                    for (i, y) in R.iter().enumerate() { c.rect(r.at(i as f32 / 4.0), r.sy(*y) - lw / 2.0, r.w / 4.0, lw, ink); }
+                    for (i, y) in R.iter().enumerate() { c.bar(r.at(i as f32 / 4.0), r.sy(*y) - lw / 2.0, r.w / 4.0, lw, ink); }
                 }
                 _ => curve(c, r, &|u| r.sy(lfo_shape(shape, u)), if v.big { 48 } else { 16 }, lw, ink),
             }
@@ -158,7 +158,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             };
             // the phaser's and flanger's sweeps as deep as DEPTH
             let depth = match kind { LIVE_PHASER => v.get("ph_depth") / 100.0, LIVE_FLANGER => v.get("fl_depth") / 100.0, _ => 1.0 }.max(0.08);
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             curve(c, r, &|u| r.sy(depth * (u * std::f32::consts::TAU).sin()), if v.big { 48 } else { 16 }, lw, v.ink(on));
             // the vibrato swells in after its onset: the dot rides the sine by that much
             let amt = if kind == LIVE_VIB { b.clamp(0.0, 1.0) } else { depth };
@@ -216,7 +216,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             // where the pedal sweeps: BASE to RANGE octaves above, under the curve
             let (x0, x1) = (freq_x(r, base), freq_x(r, base * 2f32.powf(range)));
             let lit = v.lit(&["wah_base", "wah_range"]);
-            c.rect(x0, r.bottom() - 1.0, (x1 - x0).max(1.0), if lit { 2.0 } else { 1.0 }, if lit { col::TEXT } else { v.ink(v.get("wah_mix") > 0.0) });
+            c.bar(x0, r.bottom() - 1.0, (x1 - x0).max(1.0), if lit { 2.0 } else { 1.0 }, if lit { col::TEXT } else { v.ink(v.get("wah_mix") > 0.0) });
         }
         LIVE_BREATH => {
             let tone = v.get("br_tone");
@@ -231,7 +231,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             } else {
                 // the air's band, as loud as its envelope is now (full while still)
                 let lvl = if shown { a.clamp(0.0, 1.0) } else { 1.0 };
-                c.rect(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
+                c.bar(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
                 let shape = |u: f32| { let hz = 20.0 * 1000f32.powf(u); r.ly(lvl * ((svf_db(1, hz, tone, k) + 30.0) / 30.0).clamp(0.0, 1.0)) };
                 curve(c, r, &shape, 24, lw, v.ink(on));
             }
@@ -246,7 +246,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 // two turns of the master; the copy restarts with it, running `sync` semitones faster
                 let ratio = 2f32.powf(sync / 12.0);
                 let f = |u: f32| { let m = u * 2.0; r.sy(0.85 * v.wave(w1, m.fract() * ratio, 0.5)) };
-                c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+                c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
                 curve(c, r, &f, if v.big { 160 } else { pts(r, 2.5) }, lw, if lit { col::TEXT } else { sync_ink });
             };
             let decay = |c: &mut Canvas, r: Rect, lit: bool| {
@@ -254,7 +254,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let span = 4.0 * pdec.max(0.002);
                 let scale = penv0.abs().max(1.0);
                 let f = |u: f32| r.sy(penv0 / scale * (-u * 4.0).exp());
-                c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+                c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
                 curve(c, r, &f, if v.big { 48 } else { 16 }, lw, if lit { col::TEXT } else { env_ink });
                 if shown && penv0 != 0.0 && a > 0.0 && a < span { dot(c, v, r.at(a / span), r.sy(cc / scale)); }
             };
@@ -279,7 +279,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 curve(c, r, &f, if v.big { 200 } else { pts(r, 2.5) }, lw, colour);
             };
             let wave_r = if v.big { r.split(0.62, 12.0).0 } else { r };
-            c.rect(wave_r.x, wave_r.mid(), wave_r.w, 1.0, col::GUIDE);
+            c.bar(wave_r.x, wave_r.mid(), wave_r.w, 1.0, col::GUIDE);
             // at the strike (faint) under where it is now, when the envelope has moved it
             if shown && envamt > 0.0 && v.big { bent(c, wave_r, amt0 + envamt, col::FAINT, lw); }
             bent(c, wave_r, amt, if v.lit(&[k("").as_str(), k("_ratio").as_str()]) { col::TEXT } else { ink }, lw);
@@ -288,7 +288,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let span = 4.0 * dec.max(0.005);
                 let top = (amt0 + envamt).max(1e-3);
                 let f = |u: f32| bot.ly((amt0 + envamt * (-u * 4.0).exp()) / top);
-                c.rect(bot.x, bot.bottom(), bot.w, 1.0, col::GUIDE);
+                c.bar(bot.x, bot.bottom(), bot.w, 1.0, col::GUIDE);
                 curve(c, bot, &f, 40, lw, if v.lit(&[k("_env").as_str(), k("_decay").as_str()]) { col::TEXT } else { ink });
                 if shown && b > 0.0 && b < span { dot(c, v, bot.at(b / span), bot.ly(a / top)); }
                 readout(c, v, r, &format!("amount {:.0} %", amt * 100.0));
@@ -303,7 +303,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 _ => (v.get("o4_wave") as u8, 2.0 * 2f32.powf((v.get("o4_st") + v.get("o4_fine") / 100.0) / 12.0), v.get("o4_level") > 0.0, v.lit(&["o4_wave", "o4_st", "o4_fine"])),
             };
             let ink = if lit { col::TEXT } else { v.ink(on) };
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             let n = if v.big { 240 } else { pts(r, 2.5) };
             // the copies (UNISON) a little apart by DETUNE, faint, under the main one
             if kind == LIVE_OSC {
@@ -334,7 +334,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 if fold > 0.0 { (x * (1.0 + 6.0 * fold) * std::f32::consts::FRAC_PI_2).sin() } else { x }
             };
             let subw = |p: f32| v.wave(sw, p * 2f32.powf(oct), 0.5);
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             let n = if v.big { 240 } else { pts(r, 2.5) };
             if v.big && sub > 0.0 { curve(c, r, &|u| r.sy(0.85 * sub * subw(2.0 * u)), n, lw * 0.8, if v.lit(&["sub", "sub_oct", "sub_wave"]) { col::TEXT } else { col::DIM }); }
             let lit = v.lit(&["fold", "pd"]);
@@ -354,7 +354,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 if bits > 0.0 { x = (x * q).round() / q; }
                 r.sy(x)
             };
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             let lit = v.lit(&["bits", "srr", "od"]);
             curve(c, r, &f, if v.big { 384 } else { pts(r, 1.5) }, lw, if lit { col::TEXT } else { v.ink(bits + rate + od > 0.0) });
             if v.big && rate > 0.0 { readout(c, v, r, &format!("{} Hz", (48000.0 / hold) as u32)); }
@@ -364,7 +364,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let shape = |x: f32| sat(x + 0.12) - sat(0.12);
             let top = shape(drive).abs().max(shape(-drive).abs()).max(1e-3);
             let transfer = |c: &mut Canvas, r: Rect, lit: bool| {
-                c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+                c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
                 c.line(r.x, r.bottom(), r.x + r.w, r.y, 1.0, col::GUIDE);
                 curve(c, r, &|u| r.sy(shape((2.0 * u - 1.0) * drive) / top), if v.big { 64 } else { 24 }, lw, if lit { col::TEXT } else { v.gc });
             };
@@ -412,7 +412,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 if let Some((x0, y0)) = prev { c.line(x0, y0, px(d), y, lw, ink); }
                 prev = Some((px(d), y));
             }
-            if v.big && amt > 0.0 { c.rect(px(thr) - 0.5, sq.y, 1.0, sq.h, col::GUIDE); }
+            if v.big && amt > 0.0 { c.bar(px(thr) - 0.5, sq.y, 1.0, sq.h, col::GUIDE); }
             if shown {
                 let d = 20.0 * a.max(1e-6).log10();
                 if d > lo {
@@ -435,8 +435,8 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let tx = |t: f32| r.at((t / span).clamp(0.0, 1.0));
             let dy = |d: f32| r.y + r.h * (-d / 60.0).clamp(0.0, 1.0);
             let ink = if v.lit(&["rev_type", "room"]) { col::TEXT } else { v.ink(on) };
-            c.rect(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
-            if v.big { for t in 1..8 { c.rect(tx(t as f32) - 0.5, r.bottom() - 3.0, 1.0, 3.0, col::BOX_DIM); } }
+            c.bar(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
+            if v.big { for t in 1..8 { c.bar(tx(t as f32) - 0.5, r.bottom() - 3.0, 1.0, 3.0, col::BOX_DIM); } }
             // the fall, filled under faintly
             let (x0, y0) = (tx(pre), dy(lvl));
             let end = pre + rt * (1.0 + lvl / 60.0).max(0.0);
@@ -472,9 +472,9 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             for i in 0..count {
                 let t = pre + 0.004 + i as f32 * gap * (0.6 + 0.8 * size);
                 let h = (1.0 - i as f32 / count as f32) * (r.bottom() - y0) * 0.5;
-                c.rect(tx(t), y0 + (r.bottom() - y0) * 0.5 - h * 0.2, 1.0, h, ink);
+                c.bar(tx(t), y0 + (r.bottom() - y0) * 0.5 - h * 0.2, 1.0, h, ink);
             }
-            if pre > 0.0 { c.rect(r.x, y0 - 0.5, (x0 - r.x).max(0.0), 1.0, if v.lit(&["predelay"]) { col::TEXT } else { col::GUIDE }); }
+            if pre > 0.0 { c.bar(r.x, y0 - 0.5, (x0 - r.x).max(0.0), 1.0, if v.lit(&["predelay"]) { col::TEXT } else { col::GUIDE }); }
             if shown && on {
                 let t = pre + a;
                 if t < end.min(span) { dot(c, v, tx(t), y0 + (r.bottom() - y0) * ((t - pre) / (end - pre).max(1e-3)).clamp(0.0, 1.0)); }
@@ -487,7 +487,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let db = |hz: f32| shelf_db(false, hz, lf, lo) + shelf_db(true, hz, hf, hi);
             let on = lo != 0.0 || hi != 0.0;
             let y = |d: f32| r.mid() - r.h / 2.0 * (d / 15.0).clamp(-1.0, 1.0);
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             let n = if v.big { 100 } else { pts(r, 3.5) };
             let ink = v.ink(on);
             if on {
@@ -501,7 +501,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             curve(c, r, &|u| y(db(20.0 * 1000f32.powf(u))), n, lw, if v.lit(&["eq_low", "eq_low_f", "eq_high", "eq_high_f"]) { col::TEXT } else { ink });
             for (hz, keys) in [(lf, ["eq_low", "eq_low_f"]), (hf, ["eq_high", "eq_high_f"])] {
                 let x = freq_x(r, hz);
-                c.rect(x - 0.5, r.mid() - 3.0, 1.0, 6.0, if v.lit(&keys) { col::TEXT } else { col::BOX_DIM });
+                c.bar(x - 0.5, r.mid() - 3.0, 1.0, 6.0, if v.lit(&keys) { col::TEXT } else { col::BOX_DIM });
             }
             if v.big {
                 for (hz, t) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] { c.text(t, freq_x(r, hz), r.bottom() + 14.0, Face::R12, col::DIM, Align::Center); }
@@ -524,7 +524,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let ink = if v.lit(&["comp", "g_ratio"]) { col::TEXT } else { v.ink(amt > 0.0) };
             let n = if v.big { 60 } else { 20 };
             curve(c, sq, &|u| py(lo + 60.0 * u + gain(lo + 60.0 * u)), n, lw, ink);
-            if v.big && amt > 0.0 { c.rect(px(thr) - 0.5, sq.y, 1.0, sq.h, col::GUIDE); }
+            if v.big && amt > 0.0 { c.bar(px(thr) - 0.5, sq.y, 1.0, sq.h, col::GUIDE); }
             if shown {
                 let d = 20.0 * a.max(1e-6).log10();
                 if d > lo { dot(c, v, px(d), py(d + gain(d))); if v.big { readout(c, v, r, &format!("in {d:.0} dB  gain {:+.1} dB", gain(d))); } }
@@ -534,9 +534,9 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let t_all = 0.6f32;
                 let tx = |t: f32| side.at(t / t_all);
                 let burst = (tx(0.05), tx(0.35));
-                c.rect(burst.0, side.y, burst.1 - burst.0, side.h, dark(col::GUIDE, 1.0));
+                c.bar(burst.0, side.y, burst.1 - burst.0, side.h, dark(col::GUIDE, 1.0));
                 let gy = |g: f32| side.y + side.h * (-g / 18.0).clamp(0.0, 1.0);
-                c.rect(side.x, gy(0.0), side.w, 1.0, col::GUIDE);
+                c.bar(side.x, gy(0.0), side.w, 1.0, col::GUIDE);
                 let mut env = 1e-6f32;
                 let steps = 120;
                 let mut prev = (side.x, gy(0.0));
@@ -566,7 +566,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let px = |x: f32| sq.at((x / top).clamp(0.0, 1.0));
             let py = |y: f32| sq.bottom() - sq.h * (y / top * 1.25).clamp(0.0, 1.0);
             c.line(px(0.0), py(0.0), px(top * 0.8), py(top * 0.8), 1.0, col::GUIDE);
-            c.rect(sq.x, py(ce), sq.w, 1.0, if v.lit(&["ceiling"]) { col::TEXT } else { col::GUIDE });
+            c.bar(sq.x, py(ce), sq.w, 1.0, if v.lit(&["ceiling"]) { col::TEXT } else { col::GUIDE });
             let ink = if v.lit(&["ceiling", "volume"]) { col::TEXT } else { v.gc };
             curve(c, sq, &|u| py(limit(u * top / ce) * ce), if v.big { 60 } else { 20 }, lw, ink);
             if shown && a > 1e-4 { dot(c, v, px(a), py(limit(a / ce) * ce)); }
@@ -585,7 +585,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
         LIVE_CHORUS => {
             let depth = (v.get("ch_depth") / 100.0).max(0.08);
             let on = v.get("ch_on") >= 0.5 && v.get("ch_mix") > 0.0;
-            c.rect(r.x, r.mid(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.mid(), r.w, 1.0, col::GUIDE);
             // the two sides a quarter turn apart
             curve(c, r, &|u| r.sy(depth * ((u + 0.25) * std::f32::consts::TAU).sin()), if v.big { 48 } else { 16 }, lw * 0.7, col::FAINT);
             curve(c, r, &|u| r.sy(depth * (u * std::f32::consts::TAU).sin()), if v.big { 48 } else { 16 }, lw, if v.lit(&["ch_rate", "ch_depth"]) { col::TEXT } else { v.ink(on) });
@@ -618,7 +618,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let w = Rect { w: r.w - 6.0, ..top };
             let wb = Rect { w: r.w - 6.0, ..bot };
             for (rr, amt, seed, keys, now) in [(w, p, 0.0, "dr_pitch", a), (wb, f, 0.5, "dr_filter", b)] {
-                c.rect(rr.x, rr.mid(), rr.w, 1.0, col::GUIDE);
+                c.bar(rr.x, rr.mid(), rr.w, 1.0, col::GUIDE);
                 let ink = if v.lit(&[keys, "dr_speed"]) { col::TEXT } else { v.ink(amt > 0.0) };
                 curve(c, rr, &|u| rr.sy(amt.max(0.05) * wander(u, seed)), if v.big { 64 } else { pts(rr, 4.0) }, lw, ink);
                 if shown && amt > 0.0 { dot(c, v, r.x + r.w - 2.0, rr.sy(amt * now)); }
@@ -637,7 +637,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let q = std::f32::consts::FRAC_PI_2;
             let into = |u: f32| (((u - u0) / w).clamp(0.0, 1.0) * q).sin();
             let out = |u: f32| (((u - u0) / w).clamp(0.0, 1.0) * q).cos();
-            c.rect(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
             let n = if v.big { 64 } else { pts(r, 3.0) };
             curve(c, r, &|u| r.ly(0.95 * out(u)), n, lw, dark(ink, 0.5));
             curve(c, r, &|u| r.ly(0.95 * into(u)), n, lw, ink);
@@ -657,22 +657,22 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let now = shown.then(|| (a as usize).min(n - 1));
             let (vr, nr) = if v.big { r.split(0.55, 10.0) } else { (r, r) };
             // the level, a bar a step; the note, a tick; the pulse's width (big), a faint line
-            c.rect(r.x, vr.bottom(), r.w, 1.0, col::GUIDE);
+            c.bar(r.x, vr.bottom(), r.w, 1.0, col::GUIDE);
             for i in 0..n {
                 let s = at(i);
                 let x = r.x + i as f32 * cw;
                 let here = now == Some(i);
                 if let Some(vol) = s.vol {
                     let h = (vr.h * vol).max(1.0);
-                    c.rect(x + 0.5, vr.bottom() - h, (cw - 1.0).max(1.0), h, if here { col::TEXT } else { dark(ink, if on { 0.7 } else { 1.0 }) });
-                } else if here { c.rect(x + 0.5, vr.bottom() - 2.0, (cw - 1.0).max(1.0), 2.0, col::TEXT); }
+                    c.bar(x + 0.5, vr.bottom() - h, (cw - 1.0).max(1.0), h, if here { col::TEXT } else { dark(ink, if on { 0.7 } else { 1.0 }) });
+                } else if here { c.bar(x + 0.5, vr.bottom() - 2.0, (cw - 1.0).max(1.0), 2.0, col::TEXT); }
                 if let Some(st) = s.note {
                     let y = nr.mid() - (st / 24.0).clamp(-1.0, 1.0) * nr.h / 2.0;
-                    c.rect(x + 0.5, y - 0.75, (cw - 1.0).max(1.0), 1.5, if here { col::TEXT } else { ink });
+                    c.bar(x + 0.5, y - 0.75, (cw - 1.0).max(1.0), 1.5, if here { col::TEXT } else { ink });
                 }
-                if v.big { if let Some(d) = s.duty { c.rect(x + 0.5, nr.bottom() - nr.h * d, (cw - 1.0).max(1.0), 1.0, col::DIM); } }
+                if v.big { if let Some(d) = s.duty { c.bar(x + 0.5, nr.bottom() - nr.h * d, (cw - 1.0).max(1.0), 1.0, col::DIM); } }
             }
-            if v.big { c.rect(r.x, nr.mid(), r.w, 1.0, col::GUIDE); }
+            if v.big { c.bar(r.x, nr.mid(), r.w, 1.0, col::GUIDE); }
         }
         LIVE_VOICE => {
             // the voices: one cell each (MONO: one), filled while held, dim while ringing out
@@ -686,9 +686,9 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let h = (cw - 2.0).min(r.h - 4.0);
                 let y = r.mid() - h / 2.0;
                 let fill = if i < held { v.gc } else if i < count { dark(v.gc, 0.45) } else { col::GUIDE };
-                c.rect(x + 1.0, y, cw - 2.0, h, fill);
+                c.bar(x + 1.0, y, cw - 2.0, h, fill);
                 // UNISON: the copies each voice plays, ticks along its bottom
-                if v.big && uni > 1 { for j in 0..uni { c.rect(x + 3.0 + j as f32 * (cw - 6.0) / uni as f32, y + h + 3.0, ((cw - 6.0) / uni as f32 - 1.0).max(1.0), 2.0, if v.lit(&["unison"]) { col::TEXT } else { col::DIM }); } }
+                if v.big && uni > 1 { for j in 0..uni { c.bar(x + 3.0 + j as f32 * (cw - 6.0) / uni as f32, y + h + 3.0, ((cw - 6.0) / uni as f32 - 1.0).max(1.0), 2.0, if v.lit(&["unison"]) { col::TEXT } else { col::DIM }); } }
             }
             if v.big { readout(c, v, r, &format!("{count} sounding  {held} held")); }
         }
@@ -703,7 +703,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             let db_at = |u: f32| [lv, dr].iter().map(|d| { let f = floor(*d); if f.is_finite() { 60.0 * ((f + u) / (f + 1.0)).log10() } else { 0.0 } }).sum::<f32>();
             let level = |u: f32| q.ly(0.95 * (1.0 + (db_at(u) + if lv > 0.0 { let x = (u * 10.0).clamp(0.01, 1.0); 20.0 * (x * (2.0 - x)).log10() } else { 0.0 }) / 48.0));
             let open = |u: f32| q.ly(0.95 * (1.0 - cut * (1.0 - u * (0.65 + 0.35 * u)) / 6.0));
-            c.rect(q.x, q.bottom(), q.w, 1.0, col::GUIDE);
+            c.bar(q.x, q.bottom(), q.w, 1.0, col::GUIDE);
             let n = if v.big { 48 } else { 16 };
             let ink = v.ink(on);
             if range > 0.0 {
@@ -714,9 +714,9 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
             curve(c, q, &level, n, lw, if v.lit(&["wi_level", "wi_drive"]) { col::TEXT } else { dark(ink, 0.7) });
             if cut > 0.0 || v.big { curve(c, q, &open, 2, lw, if v.lit(&["wi_cut"]) { col::TEXT } else { ink }); }
             let (bx, bw) = (r.x + r.w - if v.big { 10.0 } else { 4.0 }, if v.big { 10.0 } else { 4.0 });
-            c.rect(bx, r.y, bw, r.h, col::GUIDE);
+            c.bar(bx, r.y, bw, r.h, col::GUIDE);
             let top = r.h * (vib / 100.0).sqrt();
-            c.rect(bx, r.bottom() - top, bw, top, if v.lit(&["wi_vib"]) { col::TEXT } else { dark(ink, 0.5) });
+            c.bar(bx, r.bottom() - top, bw, top, if v.lit(&["wi_vib"]) { col::TEXT } else { dark(ink, 0.5) });
             if shown {
                 dot(c, v, q.at(a.clamp(0.0, 1.0)), if cut > 0.0 { open(a) } else { level(a) });
                 if vib > 0.0 && b > 0.0 { dot(c, v, bx + bw / 2.0, r.bottom() - top * b.clamp(0.0, 1.0)); }
@@ -735,7 +735,7 @@ pub(super) fn draw(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
                 let (dest, depth) = (v.get(dk), v.get(pk) / 100.0);
                 let on = dest >= 0.5 && depth != 0.0;
                 let ink = if v.lit(&[dk, pk]) { col::TEXT } else { v.ink(on) };
-                c.rect(rr.x, rr.mid(), rr.w, 1.0, col::GUIDE);
+                c.bar(rr.x, rr.mid(), rr.w, 1.0, col::GUIDE);
                 let x0 = if *bipolar { -1.0 } else { 0.0 };
                 let ux = |s: f32| rr.at((s - x0) / (1.0 - x0));
                 c.line(ux(x0), rr.sy(x0 * depth), ux(1.0), rr.sy(depth), lw, ink);
@@ -808,8 +808,8 @@ fn echoes(c: &mut Canvas, v: &Viz, kind: usize, r: Rect) {
     // big: left up, right down from the middle; small: all up from the bottom (the right side darker), for the height
     let (base, half) = if v.big { (r.mid(), r.h / 2.0) } else { (r.bottom(), r.h) };
     let side_of = |s: i8| if v.big { s } else { 1 };
-    c.rect(r.x, base, r.w, 1.0, col::GUIDE);
-    if v.big { for b in 1..4 { c.rect(x(b as f32), r.y, 1.0, r.h, col::GUIDE); } }
+    c.bar(r.x, base, r.w, 1.0, col::GUIDE);
+    if v.big { for b in 1..4 { c.bar(x(b as f32), r.y, 1.0, r.h, col::GUIDE); } }
     // the ball's time (beats since the note) while it plays
     let [age, secs, _] = v.live.of(kind);
     let ball = (v.live.shown(kind) && secs > 0.0).then(|| age / (secs / beats)).filter(|t| *t <= SPAN);
@@ -868,7 +868,7 @@ fn drum(c: &mut Canvas, v: &Viz, k: usize, r: Rect) {
     let lvl = |t: f32| level * (-t / dec.max(1e-3)).exp();
     let n = if v.big { 64 } else { 24 };
     let lit = v.lit(&[&format!("{name}_decay"), &format!("{name}_level")]);
-    c.rect(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
+    c.bar(r.x, r.bottom(), r.w, 1.0, col::GUIDE);
     let step = r.w / n as f32;
     let shade = dark(v.gc, 0.3);
     for i in 0..n { let yy = r.ly(lvl(tx((i as f32 + 0.5) / n as f32))); c.rect(r.x + i as f32 * step, yy, step + 0.5, r.bottom() - yy, shade); }
@@ -900,7 +900,7 @@ fn adsr(c: &mut Canvas, v: &Viz, r: Rect, [at, de, s, re]: [f32; 4], ink: Color,
     let sc = r.w / (wa + wd + ws + wr).max(1e-3);
     let (xa, xd, xs) = (r.x + wa * sc, r.x + (wa + wd) * sc, r.x + (wa + wd + ws) * sc);
     let col = |i: usize| if lit[i] { col::TEXT } else { ink };
-    c.rect(r.x, r.ly(0.0), r.w, 1.0, col::GUIDE);
+    c.bar(r.x, r.ly(0.0), r.w, 1.0, col::GUIDE);
     c.line(r.x, r.ly(0.0), xa, r.ly(1.0), if lit[0] { lw + 0.8 } else { lw }, col(0));
     let n = if v.big { 16 } else { 6 };
     let fall = |c: &mut Canvas, from: f32, to: f32, xl: f32, w: f32, colour: Color, lw: f32| {
@@ -961,11 +961,11 @@ fn response(c: &mut Canvas, v: &Viz, r: Rect, db: &dyn Fn(f32) -> f32, ink: Colo
     if v.big {
         for (hz, t) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
             let x = freq_x(r, hz);
-            c.rect(x, r.y, 1.0, r.h, col::GUIDE);
+            c.bar(x, r.y, 1.0, r.h, col::GUIDE);
             c.text(t, x, r.bottom() + 14.0, Face::R12, col::DIM, Align::Center);
         }
     }
-    c.rect(r.x, y(0.0), r.w, 1.0, col::GUIDE);
+    c.bar(r.x, y(0.0), r.w, 1.0, col::GUIDE);
     let n = if v.big { 120 } else { pts(r, 3.5) };
     let f = |u: f32| y(db(20.0 * 1000f32.powf(u)));
     // filled under (when it does something): a column a step, in the ink darkened (solid: no seams where they meet)
@@ -980,7 +980,7 @@ fn response(c: &mut Canvas, v: &Viz, r: Rect, db: &dyn Fn(f32) -> f32, ink: Colo
     curve(c, r, &f, n, v.line_w(), if lit { col::TEXT } else { ink });
     if let Some(hz) = reach {
         let x = freq_x(r, hz);
-        c.rect(x - 0.5, r.y, 1.0, if v.big { 6.0 } else { 3.0 }, col::DIM);
+        c.bar(x - 0.5, r.y, 1.0, if v.big { 6.0 } else { 3.0 }, col::DIM);
     }
 }
 

@@ -213,6 +213,8 @@ impl Reverb {
         Reverb { room: Room::new(sr), plate: Plate::new(sr), net: Net::new(sr), pre: Line::new((sr * 0.21) as usize),
             hp: (0.0, 0.0), hp_k: (-TAU * 180.0 / sr).exp(), fb: 0.82 * 0.28 + 0.7, set }
     }
+    /// Empty, its settings kept.
+    pub(crate) fn clear(&mut self) { self.room.clear(); self.plate.clear(); self.net.clear(); self.pre.clear(); self.hp = (0.0, 0.0); }
     /// New settings (a new TYPE starts from silence, the room too: going back to it never plays its old tail; PREDELAY
     /// turned on starts empty, not with what went through it before it was turned off).
     pub fn set(&mut self, s: RevSet, sr: f32) {

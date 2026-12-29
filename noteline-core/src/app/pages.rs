@@ -55,7 +55,8 @@ impl App {
                         // the built-in sounds, then the Audio Units: one choice
                         let all = (SOUNDS.len() + self.shell.au_instruments.len()) as i32;
                         let now = self.sound_choice(self.trk.cur) as i32;
-                        let to = (now + d).rem_euclid(all) as usize;
+                        // (past the end: a plugin that isn't installed here)
+                        let to = if now < all { (now + d).rem_euclid(all) } else if d > 0 { 0 } else { all - 1 } as usize;
                         let drums = |c: usize| c < SOUNDS.len() && SOUNDS[c] == "drums";
                         self.set_sound_choice(self.trk.cur, to);
                         let t = &mut self.song.tracks[self.trk.cur];
@@ -65,7 +66,8 @@ impl App {
                     },
                     TrkField::Fx => if !t.points() {
                         let all = self.shell.au_effects.len() as i32 + 1;
-                        let to = (self.fx_choice(self.trk.cur) as i32 + d).rem_euclid(all) as usize;
+                        let now = self.fx_choice(self.trk.cur) as i32;
+                        let to = if now < all { (now + d).rem_euclid(all) } else if d > 0 { 0 } else { all - 1 } as usize;
                         self.set_fx_choice(self.trk.cur, to);
                     },
                 }
@@ -882,11 +884,11 @@ impl App {
     /// How many of `TRK_FIELDS` the tracks page shows: SOUND with the sound engine, AU FX where there are Audio Units.
     pub fn trk_fields(&self) -> usize { 8 + usize::from(self.shell.sound_on) + usize::from(self.shell.sound_on && !self.shell.au_effects.is_empty()) }
     /// A track's SOUND as one choice: a built-in sound (its index in SOUNDS), else past them its channel's Audio Unit
-    /// instrument (its place in `au_instruments`; one not installed here counts as the first).
+    /// instrument (its place in `au_instruments`; one not installed here: past the last).
     pub fn sound_choice(&self, i: usize) -> usize {
         let t = &self.song.tracks[i];
         match self.chain(t.ch).and_then(|c| c.first()).filter(|p| p.is_instrument()) {
-            Some(p) => SOUNDS.len() + self.shell.au_instruments.iter().position(|(id, _)| *id == p.id).unwrap_or(0),
+            Some(p) => SOUNDS.len() + self.shell.au_instruments.iter().position(|(id, _)| *id == p.id).unwrap_or(self.shell.au_instruments.len()),
             None => t.sound as usize % SOUNDS.len(),
         }
     }
@@ -922,11 +924,11 @@ impl App {
             for t in self.song.tracks.iter_mut().filter(|t| t.ch == ch && (t.vel, t.len) == old) { (t.vel, t.len) = new; }
         }
     }
-    /// The AU FX choice: 0 none, else 1 + the first effect's place in `au_effects`.
+    /// The AU FX choice: 0 none, else 1 + the first effect's place in `au_effects` (past the last: not installed here).
     pub fn fx_choice(&self, i: usize) -> usize {
         let ch = self.song.tracks[i].ch;
         self.chain(ch).and_then(|c| c.iter().find(|p| !p.is_instrument()))
-            .map_or(0, |p| 1 + self.shell.au_effects.iter().position(|(id, _)| *id == p.id).unwrap_or(0))
+            .map_or(0, |p| 1 + self.shell.au_effects.iter().position(|(id, _)| *id == p.id).unwrap_or(self.shell.au_effects.len()))
     }
     /// Pick the AU FX (the chain's first effect; none takes them all away): behind an Audio Unit instrument or, since
     /// 2026-11-27, a built-in sound (after its own effects).

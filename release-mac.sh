@@ -18,13 +18,18 @@ DIST=dist
 export NOTELINE_RELEASE_PAGE="https://github.com/gn5/noteline/releases/tag/v$VERSION"
 rm -rf "$DIST" && mkdir -p "$DIST" target/universal
 
-# both chips, one binary each (lipo)
+# both chips, one binary each (lipo). This Mac's folders are not written into them (crates name their files in messages)
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo build --release --target $t -p noteline-standalone -p noteline-vst3
+  RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$PWD=noteline" \
+    cargo build --release --target $t -p noteline-standalone -p noteline-vst3
 done
 lipo -create -output target/universal/noteline target/aarch64-apple-darwin/release/noteline target/x86_64-apple-darwin/release/noteline
 lipo -create -output target/universal/libnoteline_vst3.dylib \
   target/aarch64-apple-darwin/release/libnoteline_vst3.dylib target/x86_64-apple-darwin/release/libnoteline_vst3.dylib
+install_name_tool -id @rpath/Noteline target/universal/libnoteline_vst3.dylib 2>/dev/null   # (its name was the folder it was built in)
+for f in target/universal/noteline target/universal/libnoteline_vst3.dylib; do
+  ! grep -aqF "$HOME" "$f" || { echo "$f names a folder of this Mac" >&2; exit 1; }
+done
 BIN=target/universal/noteline NO_OPEN=1 ./run-mac.sh
 BIN=target/universal/libnoteline_vst3.dylib NO_INSTALL=1 ./build-vst3-mac.sh
 

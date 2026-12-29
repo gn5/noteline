@@ -328,6 +328,8 @@ pub struct RigIn {
     pub wanted: AtomicBool,
     /// switched off: nothing is played
     off: AtomicBool,
+    /// a wind controller: its CC 11 is the thumb plate, at rest at 0 (a keyboard's is how loud it is)
+    pub wind: AtomicBool,
     transpose: AtomicI32,
     /// `Rig::gains` (f32 bits)
     gain: [AtomicU32; 6],
@@ -442,6 +444,7 @@ impl RigIn {
     fn quiet(&self) {
         for n in 0..128 { if self.sent.0[n].load(Relaxed) != 255 { self.say([0x80, n as u8, 0]); } }
         for m in [[0xE0, 0, 64], [0xD0, 0, 0], [0xB0, 2, 0], [0xB0, 64, 0], [0xB0, 66, 0], [0xB0, 67, 0]] { self.push(m); }
+        if self.wind.load(Relaxed) { self.push([0xB0, 11, 0]); }
     }
     /// From now on every note is kept for `diary`.
     pub fn keep_diary(&self) {
@@ -489,7 +492,10 @@ impl RigIn {
             q.drain(..done);
         }
         self.round_block(end, n as f64 / sr, |t, m| { if full(out) { return false; } put(out, t, m, true); l.hear(t, m, wait, &mut |t, m| put(out, t, m, false)); true });
-        if !full(out) { l.run(end, wait, &mut |t, m| put(out, t, m, false)); }
+        // what waits: up to this block's start only, what the fingers did after that is in the next one's queue (a note due in between went
+        // out before the message that takes it back: the bigger the buffer, the shorter the wait). A phrase's messages are all here already.
+        let known = if self.looping.load(Relaxed) { end } else { start };
+        if !full(out) { l.run(known, wait, &mut |t, m| put(out, t, m, false)); }
         l.clock = end;
         ok
     }

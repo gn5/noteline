@@ -242,7 +242,7 @@ fn the_notes_stop_by_themselves_a_set_time_after_the_button_is_let_go() {
     u.app.go_to(Area::Pattern); u.app.cur_v = 0; u.app.set_row(0);
     let notes = |v: &[noteline_core::MidiEvent]| v.iter().filter(|e| e.is_note()).map(|e| (e.is_on(), e.msg[1], (e.t * 1000.0).round() as i64)).collect::<Vec<_>>();
     u.app.pad_down(Button::B, 10.0);
-    assert_eq!(notes(&u.app.player.drain(13.0)), [(true, 60, 10005), (true, 48, 10005)]);
+    assert_eq!(notes(&u.app.player.drain(13.0)), [(true, 60, 10000), (true, 48, 10000)]);
     u.now = 13.0;
     u.frame("281_play_mode_stop");
     assert_eq!((u.held(), u.at()), (vec![48, 60], (0, 0, 4.0)), "held three seconds: still sounding");
@@ -255,15 +255,15 @@ fn the_notes_stop_by_themselves_a_set_time_after_the_button_is_let_go() {
     u.app.set_row(4);
     u.app.pad_down(Button::A, 20.0); u.app.pad_up(Button::A, 20.1);
     u.app.pad_down(Button::A, 20.2); u.app.pad_up(Button::A, 20.3);
-    assert_eq!(notes(&u.app.player.drain(21.0)), [(true, 62, 20005), (false, 62, 20204), (true, 64, 20205), (false, 64, 20800)]);
+    assert_eq!(notes(&u.app.player.drain(21.0)), [(true, 62, 20000), (false, 62, 20200), (true, 64, 20200), (false, 64, 20800)]);
     // X again the same, the keyboard too (the shell says when its key came up)
     u.app.pad_down(Button::X, 22.0);
-    assert_eq!(notes(&u.app.player.drain(24.0)), [(true, 64, 22005)]);
+    assert_eq!(notes(&u.app.player.drain(24.0)), [(true, 64, 22000)]);
     u.app.pad_up(Button::X, 24.0);
     assert_eq!(notes(&u.app.player.drain(25.0)), [(false, 64, 24500)]);
     u.app.set_row(0);
     u.app.key_down(Key::D, Mods::default(), false, 26.0);
-    assert_eq!(notes(&u.app.player.drain(28.0)), [(true, 60, 26005)]);
+    assert_eq!(notes(&u.app.player.drain(28.0)), [(true, 60, 26000)]);
     u.app.key_up_at(Key::D, 28.0);
     assert_eq!(notes(&u.app.player.drain(29.0)), [(false, 60, 28500)]);
     // Space while one rings on: it stops, once, and nothing plays; Space while held: the button's up sends nothing more
@@ -271,14 +271,14 @@ fn the_notes_stop_by_themselves_a_set_time_after_the_button_is_let_go() {
     u.app.pad_down(Button::A, 30.0); u.app.pad_up(Button::A, 30.05);
     u.app.pad_down(Button::Menu, 30.1); u.app.pad_up(Button::Menu, 30.1);
     assert!(!u.app.player.playing);
-    assert_eq!(notes(&u.app.player.drain(31.0)), [(true, 60, 30005), (false, 60, 30104)]);
+    assert_eq!(notes(&u.app.player.drain(31.0)), [(true, 60, 30000), (false, 60, 30100)]);
     u.app.set_row(0);
     u.app.pad_down(Button::A, 32.0); u.app.pad_down(Button::Menu, 32.1); u.app.pad_up(Button::Menu, 32.1); u.app.pad_up(Button::A, 32.2);
-    assert_eq!(notes(&u.app.player.drain(34.0)), [(true, 60, 32005), (false, 60, 32104)]);
+    assert_eq!(notes(&u.app.player.drain(34.0)), [(true, 60, 32000), (false, 60, 32100)]);
     // the window loses the keyboard with the button down: it counts as let go
     u.app.set_row(0);
     u.app.pad_down(Button::A, 35.0); u.app.came_up(36.0); u.app.pad_release_all();
-    assert_eq!(notes(&u.app.player.drain(38.0)), [(true, 60, 35005), (false, 60, 36500)]);
+    assert_eq!(notes(&u.app.player.drain(38.0)), [(true, 60, 35000), (false, 60, 36500)]);
     // a retrigger let go early: its hits past the time aren't struck, the rest end as they should, once; Space stops it
     let n = Note { len: WHOLE, fx: vec![Fx { kind: FxKind::Ret, val: 8 }], ..Note::new(0, 4, 4.0, 100) };
     let ons = |v: &[(bool, u8, i64)]| v.iter().filter(|e| e.0).map(|e| e.2).collect::<Vec<_>>();
@@ -286,7 +286,7 @@ fn the_notes_stop_by_themselves_a_set_time_after_the_button_is_let_go() {
     let ids: Vec<u32> = u.app.player.latch_ids().iter().map(|l| l.0).collect();
     u.app.player.let_ring(&ids, 0.5, 40.1);
     let got = notes(&u.app.player.drain(45.0));
-    assert_eq!((ons(&got), got.len()), (vec![40005, 40255, 40505], 6), "{got:?}");
+    assert_eq!((ons(&got), got.len()), (vec![40000, 40250, 40500], 6), "{got:?}");
     assert!(u.held().is_empty());
     u.app.player.latch(&u.app.song, 0, &n, 0, None, 50.0);
     let ids: Vec<u32> = u.app.player.latch_ids().iter().map(|l| l.0).collect();

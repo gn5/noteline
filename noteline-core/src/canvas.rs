@@ -6,6 +6,8 @@ use crate::font::{FaceData, Glyph};
 use std::sync::{Arc, Mutex};
 
 pub type Color = u32; // 0xRRGGBB
+/// The radius of a round corner, px (`Canvas::bar`, `stroke_rect`); a bar thinner than twice that has round ends.
+pub const ROUND: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face { B16 = 0, R13 = 1, B13 = 2, R12 = 3, B12 = 4, B11 = 5, B9 = 6, R14 = 7, B17 = 8, B20 = 9 }
@@ -53,6 +55,8 @@ pub struct Canvas {
     /// Only lines are drawn (rectangles, discs, rings, text skipped): a drawing's outline alone, as a ghost of how it
     /// was before a setting changed (the SOUNDS page's edit popups).
     pub lines_only: bool,
+    /// What is drawn now, how much of its colour is left (1: all, 0: none, the background's): a column that doesn't play.
+    pub fade: f32,
 }
 
 /// One recorded drawing call (already toned and shifted by `ox`).
@@ -60,9 +64,14 @@ pub struct Canvas {
 enum Op {
     Clear(Color),
     Rect(f32, f32, f32, f32, Color, f32),
+    Round(f32, f32, f32, f32, [f32; 4], Color, f32),
+    Outline(f32, f32, f32, f32, f32, f32, (f32, f32), Color, f32),
+    Smear(f32, f32, f32, f32, Color, Color, f32, f32),
+    Sign(crate::signs::Sign, f32, f32, f32, Color),
     Disc(f32, f32, f32, Color),
     Glow(f32, f32, f32, Color, f32),
     Ring(f32, f32, f32, f32, Color),
+    Beam(f32, f32, f32, Color, f32, f32),
     Pie(f32, f32, f32, f32, Color, Color),
     Line(f32, f32, f32, f32, f32, Color),
     Tri([(f32, f32); 3], Color),
@@ -95,6 +104,14 @@ fn mix(dst: u32, src: Color, a: f32) -> u32 {
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
+/// `mix` with the strength in 256ths, in whole numbers: for soft light over many pixels.
+#[inline]
+fn mix_256(dst: u32, src: Color, a: u32) -> u32 {
+    let a = a.min(256);
+    let two = |d: u32, s: u32| ((d * (256 - a) + s * a + 0x0080_0080) >> 8) & 0x00ff_00ff;
+    two(dst & 0x00ff_00ff, src & 0x00ff_00ff) | two(dst >> 8 & 0xff, src >> 8 & 0xff) << 8
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Align { Left, Center, Right }
 
@@ -105,7 +122,7 @@ impl Canvas {
         let font = Font::at(scale);
         let fs = font.font_scale;
         Canvas { w: pw, h: ph, scale, buf: vec![0; pw * ph], font, font_scale: fs, paper: false, ox: 0.0, pop_at: None,
-                 rec: None, rec_text: String::new(), spare: vec![], lines_only: false }
+                 rec: None, rec_text: String::new(), spare: vec![], lines_only: false, fade: 1.0 }
     }
     /// From now on keep the drawing calls instead of drawing them (see `replay`).
     pub fn record(&mut self) {
@@ -124,9 +141,14 @@ impl Canvas {
             match *op {
                 Op::Clear(c) => self.clear(c),
                 Op::Rect(x, y, w, h, c, a) => self.rect_a(x, y, w, h, c, a),
+                Op::Round(x, y, w, h, r, c, a) => self.round(x, y, w, h, r, c, a),
+                Op::Outline(x, y, w, h, r, lw, open, c, a) => self.outline(x, y, w, h, r, lw, open, c, a),
+                Op::Smear(x, y, reach, tall, c, far, a, ph) => self.smear(x, y, reach, tall, c, far, a, ph),
+                Op::Sign(g, x, y, size, c) => self.sign(g, x, y, size, c),
                 Op::Disc(x, y, r, c) => self.disc(x, y, r, c),
                 Op::Glow(x, y, r, c, a) => self.glow(x, y, r, c, a),
                 Op::Ring(x, y, r, lw, c) => self.ring(x, y, r, lw, c),
+                Op::Beam(x, y, up, c, a, ph) => self.beam(x, y, up, c, a, ph),
                 Op::Pie(x, y, r, f, on, off) => self.pie(x, y, r, f, on, off),
                 Op::Line(x0, y0, x1, y1, lw, c) => self.line(x0, y0, x1, y1, lw, c),
                 Op::Tri(p, c) => self.triangle(p, c),
@@ -149,7 +171,10 @@ impl Canvas {
     }
 
     #[inline]
-    fn tone(&self, c: Color) -> Color { if self.paper { paper(c) } else { c } }
+    fn tone(&self, c: Color) -> Color {
+        let on = |c| if self.paper { paper(c) } else { c };
+        if self.fade < 1.0 { mix(on(crate::view::col::BG), on(c), self.fade) } else { on(c) }
+    }
     pub fn clear(&mut self, c: Color) { if self.keep(|s| Op::Clear(s.tone(c))) { return; } let c = self.tone(c); self.buf.iter_mut().for_each(|p| *p = c); }
 
     #[inline]
@@ -175,10 +200,136 @@ impl Canvas {
             if a >= 0.999 { row.fill(c); } else { for p in row { *p = mix(*p, c, a); } }
         }
     }
-    /// A 1-logical-pixel outline (like canvas strokeRect at .5 offsets).
-    pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
-        self.rect(x, y, w, 1.0, c); self.rect(x, y + h - 1.0, w, 1.0, c);
-        self.rect(x, y, 1.0, h, c); self.rect(x + w - 1.0, y, 1.0, h, c);
+    /// A filled bar with round ends, a panel or patch with round corners (`ROUND` px at most): what marks something on
+    /// the screen. `rect` keeps its corners: for covers and for pieces laid edge to edge.
+    pub fn bar(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) { self.bar_a(x, y, w, h, c, 1.0); }
+    pub fn bar_a(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color, a: f32) { self.round(x, y, w, h, [ROUND; 4], c, a); }
+    /// A rectangle with its own radius at each corner (top left, top right, bottom right, bottom left). Its sides are on
+    /// whole pixels, as `rect`'s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round(&mut self, x: f32, y: f32, w: f32, h: f32, r: [f32; 4], c: Color, a: f32) {
+        if self.lines_only { return; }
+        if self.keep(|s| Op::Round(x + s.ox, y, w, h, r, s.tone(c), a)) { return; }
+        let (c, x, s) = (self.tone(c), x + self.ox, self.scale);
+        let (x0, y0, x1, y1) = ((x * s).round() as i32, (y * s).round() as i32, ((x + w) * s).round() as i32, ((y + h) * s).round() as i32);
+        if x1 <= x0 || y1 <= y0 || a <= 0.001 { return; }
+        let most = (x1 - x0).min(y1 - y0) as f32 / 2.0;
+        let r = r.map(|r| (r * s).clamp(0.0, most));
+        for py in y0.max(0)..y1.min(self.h as i32) {
+            let (up, down) = (py as f32 + 0.5 - y0 as f32, y1 as f32 - py as f32 - 0.5);
+            // the corner this row crosses on each side: its radius, and how far above / below its centre the row is
+            let end = |top: f32, low: f32| if up < top { (top, top - up) } else if down < low { (low, low - down) } else { (0.0, 0.0) };
+            let (l, rt) = (end(r[0], r[3]), end(r[1], r[2]));
+            let (ln, rn) = (l.0.ceil() as i32, rt.0.ceil() as i32);
+            let (ma, mb) = ((x0 + ln).min(x1), (x1 - rn).max(x0 + ln).min(x1));
+            let mut edge = |px: i32, (r, dy): (f32, f32), dx: f32| {
+                let (d2, inn) = (dx.max(0.0).powi(2) + dy * dy, (r - 0.5).max(0.0));
+                let k = if d2 <= inn * inn { 1.0 } else { (r - d2.sqrt() + 0.5).clamp(0.0, 1.0) };
+                if k > 0.0 { self.blend(px, py, c, k * a); }
+            };
+            for px in x0..ma { edge(px, l, l.0 - (px as f32 + 0.5 - x0 as f32)); }
+            for px in mb..x1 { edge(px, rt, rt.0 - (x1 as f32 - px as f32 - 0.5)); }
+            let (ma, mb) = (ma.clamp(0, self.w as i32) as usize, mb.clamp(0, self.w as i32) as usize);
+            if ma < mb {
+                let row = &mut self.buf[py as usize * self.w..][ma..mb];
+                if a >= 0.999 { row.fill(c); } else { for p in row { *p = mix(*p, c, a); } }
+            }
+        }
+    }
+    /// A 1-logical-pixel outline with round corners.
+    pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) { self.outline(x, y, w, h, ROUND, 1.0, (f32::MAX, f32::MAX), c, 1.0); }
+    /// An outline `lw` wide inside x, y, w, h, its corners' radius `r`. `open`: how far its arms go from each corner (along,
+    /// down), thinning out at their ends; past half the box it is closed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, lw: f32, open: (f32, f32), c: Color, a: f32) {
+        if self.lines_only { return; }
+        if self.keep(|s| Op::Outline(x + s.ox, y, w, h, r, lw, open, s.tone(c), a)) { return; }
+        let (c, x, s) = (self.tone(c), x + self.ox, self.scale);
+        let (x0, y0, x1, y1) = ((x * s).round() as i32, (y * s).round() as i32, ((x + w) * s).round() as i32, ((y + h) * s).round() as i32);
+        if x1 <= x0 || y1 <= y0 { return; }
+        let lw = (lw * s).round().max(1.0);
+        let r = (r * s).min((x1 - x0).min(y1 - y0) as f32 / 2.0);
+        let (corner, side) = (r.max(lw).ceil() as i32 + 1, lw as i32 + 1);
+        let (wide, tall) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        let closed = open.0 >= w / 2.0 && open.1 >= h / 2.0;
+        // an arm's strength `d` pixels from its corner
+        let arm = |d: f32, len: f32| ((len * s - d) / (3.0 * s)).clamp(0.0, 1.0);
+        // a quarter is worked out and drawn four times, mirrored (the drum grid has a thousand of these boxes): `u`, `v` pixels
+        // from the nearer side
+        let (inner, outer) = ((r - lw - 0.5).max(0.0).powi(2), (r + 0.5).powi(2));
+        for v in 0..(y1 - y0 + 1) / 2 {
+            let reach = if v < side { x1 - x0 } else if v < corner { corner } else { side };
+            for u in 0..reach.min((x1 - x0 + 1) / 2) {
+                let (fx, fy) = (u as f32 + 0.5, v as f32 + 0.5);
+                let (qx, qy) = (r - fx, r - fy);
+                // how far inside the outer edge
+                let d = if qx > 0.0 && qy > 0.0 {
+                    let q = qx * qx + qy * qy;
+                    if q > outer || q < inner { continue; }           // outside, or in the hole
+                    r - q.sqrt()
+                } else { fx.min(fy) };
+                let mut k = (d + 0.5).clamp(0.0, 1.0) - (d - lw + 0.5).clamp(0.0, 1.0);
+                if !closed { k *= arm(fx.min(wide), open.0) * arm(fy.min(tall), open.1); }
+                if k <= 0.0 { continue; }
+                let (l, rt, t, b) = (x0 + u, x1 - 1 - u, y0 + v, y1 - 1 - v);
+                for (px, py, own) in [(l, t, true), (rt, t, rt > l), (l, b, b > t), (rt, b, rt > l && b > t)] { if own { self.blend(px, py, c, k * a); } }
+            }
+        }
+    }
+    /// A smear of light from (x, y), `reach` px to the right and a little to the left, `tall` px up and down: soft on every
+    /// side, rising a little, turning from `c` to `far` on its way, winding and with faint rays that `phase` moves.
+    #[allow(clippy::too_many_arguments)]
+    pub fn smear(&mut self, x: f32, y: f32, reach: f32, tall: f32, c: Color, far: Color, a: f32, phase: f32) {
+        if self.lines_only { return; }
+        if self.keep(|s| Op::Smear(x + s.ox, y, reach, tall, s.tone(c), s.tone(far), a, phase)) { return; }
+        let (c, far, x, s) = (self.tone(c), self.tone(far), x + self.ox, self.scale);
+        let back = 34.0f32.min(reach);
+        if a <= 0.01 { return; }
+        let (y0, y1) = ((((y - tall * 1.6) * s) as i32).max(0), (((y + tall * 1.2) * s) as i32).min(self.h as i32));
+        let (x0, x1) = ((((x - back) * s) as i32).max(0), (((x + reach) * s) as i32).min(self.w as i32));
+        // worked out once for every `d` x `d` pixels on a fine screen (nothing here is sharper than that): each column (its strength,
+        // how far along squared, its middle, its colour), then row by row
+        let d = (s as usize).clamp(1, 3);
+        let cols: Vec<(f32, f32, f32, Color)> = (x0..x1).step_by(d).map(|px| {
+            let dx = (px as f32 + d as f32 / 2.0) / s - x;
+            let (u, w) = (if dx < 0.0 { dx / back } else { dx / reach }, (dx / reach).max(0.0));
+            (a * (0.8 + 0.2 * (dx * 0.17 - phase).sin()), 1.0 - u * u, (y - tall * w * (0.45 - 0.2 * (dx * 0.05 - phase * 0.7).sin())) / tall, mix(c, far, (w * 1.4).min(1.0)))
+        }).collect();
+        // less than this of the light can't be seen
+        let least = (0.006 / a).cbrt();
+        // a row of strengths, then the pixels: plain loops over whole rows, which the compiler does several pixels at a time
+        let w = (x1 - x0).max(0) as usize;
+        let hue: Vec<Color> = (0..w).map(|i| cols[i / d].3).collect();
+        let mut q = vec![0u32; w];
+        for top in (y0..y1).step_by(d) {
+            let yy = (top as f32 + d as f32 / 2.0) / s / tall;
+            let (mut from, mut to) = (w, 0);
+            for (k, (light, along, mid, _)) in cols.iter().enumerate() {
+                // one fall-off all round: no edge shows on any side
+                let f = along - (yy - mid) * (yy - mid);
+                let v = if f <= least { 0 } else { (light * f * f * f * 256.0) as u32 };
+                let (i, j) = (k * d, (k * d + d).min(w));
+                if v > 0 { from = from.min(i); to = j; }
+                q[i..j].fill(v);
+            }
+            if from >= to { continue; }
+            for py in top..(top + d as i32).min(y1) {
+                let row = &mut self.buf[py as usize * self.w + x0 as usize..][from..to];
+                for ((p, cl), v) in row.iter_mut().zip(&hue[from..to]).zip(&q[from..to]) { *p = mix_256(*p, *cl, *v); }
+            }
+        }
+    }
+    /// A symbol (`signs`) with its middle at (x, y), `size` about its half height.
+    pub fn sign(&mut self, g: crate::signs::Sign, x: f32, y: f32, size: f32, c: Color) {
+        if self.lines_only { return; }
+        if self.keep(|s| Op::Sign(g, x + s.ox, y, size, s.tone(c))) { return; }
+        let (c, x, s) = (self.tone(c), x + self.ox, self.scale);
+        let g = crate::signs::bitmap(g, size * s);
+        let (ox, oy) = ((x * s).round() as i32 + g.left, (y * s).round() as i32 + g.top);
+        for gy in 0..g.h { for gx in 0..g.w {
+            let a = g.data[gy * g.w + gx];
+            if a > 0 { self.blend(ox + gx as i32, oy + gy as i32, c, a as f32 / 255.0); }
+        } }
     }
 
     fn shape(&mut self, bx0: f32, by0: f32, bx1: f32, by1: f32, mut cov: impl FnMut(f32, f32) -> Option<(Color, f32)>) {
@@ -220,14 +371,37 @@ impl Canvas {
         });
     }
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, lw: f32, c: Color) {
-        if self.lines_only { return; }
+        if self.lines_only || r.is_nan() || r <= 0.0 { return; }
         if self.keep(|s| Op::Ring(cx + s.ox, cy, r, lw, s.tone(c))) { return; }
         let cx = cx + self.ox;
         let s = self.scale; let (pcx, pcy, pr, hw) = (cx * s, cy * s, r * s, lw * s / 2.0);
-        self.shape(cx - r - lw, cy - r - lw, cx + r + lw, cy + r + lw, |x, y| {
-            let d = ((x - pcx).powi(2) + (y - pcy).powi(2)).sqrt();
-            Some((c, (hw - (d - pr).abs() + 0.5).clamp(0.0, 1.0)))
-        });
+        // only where the ring is, a row's left and right part: a wide one costs its line, not its box
+        let (out, inn, c) = (pr + hw + 0.5, (pr - hw - 0.5).max(0.0), self.tone(c));
+        for py in ((pcy - out).floor() as i32).max(0)..((pcy + out).ceil() as i32 + 1).min(self.h as i32) {
+            let dy = py as f32 + 0.5 - pcy;
+            if dy.abs() >= out { continue; }
+            let (xo, xi) = ((out * out - dy * dy).sqrt(), (inn * inn - dy * dy).max(0.0).sqrt());
+            let (l0, l1) = ((pcx - xo).floor() as i32 - 1, (pcx - xi).ceil() as i32 + 1);
+            let (r0, r1) = (((pcx + xi).floor() as i32 - 1).max(l1), (pcx + xo).ceil() as i32 + 1);
+            for px in (l0.max(0)..l1.min(self.w as i32)).chain(r0.max(0)..r1.min(self.w as i32)) {
+                let d = ((px as f32 + 0.5 - pcx).powi(2) + dy * dy).sqrt();
+                let a = (hw - (d - pr).abs() + 0.5).clamp(0.0, 1.0);
+                if a > 0.0 { self.blend(px, py, c, a); }
+            }
+        }
+    }
+    /// A light rising `up` px from (cx, y): soft at its sides, fading upwards, in long rays that `phase` moves.
+    pub fn beam(&mut self, cx: f32, y: f32, up: f32, c: Color, a: f32, phase: f32) {
+        if self.lines_only { return; }
+        if self.keep(|s| Op::Beam(cx + s.ox, y, up, s.tone(c), a, phase)) { return; }
+        let (c, cx, s) = (self.tone(c), cx + self.ox, self.scale);
+        let (x0, x1) = ((((cx - 34.0) * s) as i32).max(0), (((cx + 34.0) * s) as i32).min(self.w as i32));
+        // how strong each pixel column is, once; then row by row
+        let cols: Vec<f32> = (x0..x1).map(|px| { let x = (px as f32 + 0.5) / s; a * (-((x - cx) / 17.0).powi(2)).exp() * (0.75 + 0.25 * (x * 0.22 + phase).sin()) }).collect();
+        for py in (((y - up) * s) as i32).max(0)..((y * s).round() as i32).min(self.h as i32) {
+            let k = (1.0 - (y - (py as f32 + 0.5) / s) / up).clamp(0.0, 1.0).powi(2);
+            for (px, f) in (x0..x1).zip(&cols) { if f * k > 0.004 { self.blend(px, py, c, f * k); } }
+        }
     }
     /// A disc filled clockwise from 12 o'clock: `frac` of it in `on`, the rest in `off`.
     pub fn pie(&mut self, cx: f32, cy: f32, r: f32, frac: f32, on: Color, off: Color) {

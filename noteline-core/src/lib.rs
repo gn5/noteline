@@ -28,6 +28,7 @@ pub mod leaps;
 pub mod model;
 pub mod music;
 pub mod score;
+pub mod signs;
 pub mod multis;
 pub mod pad;
 pub mod phrase;

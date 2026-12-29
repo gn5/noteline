@@ -352,8 +352,9 @@ fn a_leap_waits_for_the_fingers_when_switched_on() {
     let got = play(&slur(79, 72), 8);
     let samples = (WAIT_ON as f64 / 1000.0 * SR) as usize;
     assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), [[0x90, 60, 100], [0x80, 67, 0]]);
-    // (it counts from when the note came, so what the block took to ask for it is off the wait)
-    assert!(got[0].0 <= samples && got[0].0 > samples / 2, "{got:?}, {samples}");
+    // (it counts from when the note came, so what the block took to ask for it is off the wait; it goes out at the start of the
+    // next block, when all the fingers did until then is known)
+    assert!(got[0].0 <= samples + N && got[0].0 > samples / 2, "{got:?}, {samples}");
     assert_eq!(play(&slur(72, 74), 1), [(0, [0x90, 62, 100]), (0, [0x80, 60, 0])], "a step at once");
     // half way, then the note: only the note
     let got: Vec<_> = [play(&slur(74, 67), 1), play(&slur(67, 64), 1), play(&slur(64, 69), 8)].concat();
@@ -374,7 +375,7 @@ fn a_leap_waits_for_the_fingers_when_switched_on() {
     let samples = (STEP_WAIT_ON as f64 / 1000.0 * SR) as usize;
     let got = play(&slur(72, 74), 4);
     assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), [[0x90, 62, 100], [0x80, 60, 0]]);
-    assert!(got[0].0 > samples / 2 && got[0].0 <= samples, "{got:?}");
+    assert!(got[0].0 > samples / 2 && got[0].0 <= samples + N, "{got:?}");
     // while the fingers are moving: a second note before the first has played waits longer
     to_row(&mut a, set_of("movewait"));
     tap(&mut a);
@@ -383,7 +384,7 @@ fn a_leap_waits_for_the_fingers_when_switched_on() {
     let samples = (MOVE_WAIT_ON as f64 / 1000.0 * SR) as usize;
     let got: Vec<_> = [play(&slur(74, 76), 1), play(&slur(76, 77), 12)].concat();
     assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), [[0x90, 65, 100], [0x80, 62, 0]]);
-    assert!(got[0].0 > samples / 2 && got[0].0 <= samples, "{got:?}");
+    assert!(got[0].0 > samples / 2 && got[0].0 <= samples + N, "{got:?}");
     tap(&mut a);
     to_row(&mut a, set_of("stepwait"));
     tap(&mut a);

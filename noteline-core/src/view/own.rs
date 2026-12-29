@@ -25,12 +25,12 @@ pub(super) fn draw_own(c: &mut Canvas, app: &App, colour: Color) {
         let top = TOP + *top as f32 * STEP;
         let mine = list.contains(&own.preset);
         c.text(&family.to_uppercase(), x + 6.0, top - 3.0, Face::B11, if mine { colour } else { col::DIM }, Align::Left);
-        c.rect(x + 6.0, top + 6.0, w - 14.0, 1.0, if mine { colour } else { col::GUIDE });
+        c.bar(x + 6.0, top + 6.0, w - 14.0, 1.0, if mine { colour } else { col::GUIDE });
         for (j, p) in list.iter().enumerate() {
             let y = top + (j + 1) as f32 * STEP - 1.0;
             let here = *p == own.preset;
             if here {
-                if playing { c.rect_a(x, y - 9.0, w - 4.0, 18.0, colour, 0.22); }
+                if playing { c.bar_a(x, y - 9.0, w - 4.0, 18.0, colour, 0.22); }
                 c.stroke_rect(x, y - 9.0, w - 4.0, 18.0, if at.is_none() { col::CYAN } else { col::BOX_DIM });
             }
             let t = clip_text(c, names.get(*p).copied().unwrap_or(""), Face::R12, w - if own.mine.contains_key(p) { 26.0 } else { 12.0 });
@@ -57,7 +57,7 @@ pub(super) fn draw_own(c: &mut Canvas, app: &App, colour: Color) {
         let (x, y) = (X0 + cx as f32 * cw, y + 31.0 + down as f32 * 22.5);
         let here = at == Some(i);
         let bw = cw - 14.0;
-        if here && app.is_held(Act::Edit) { c.rect_a(x, y - 10.0, bw, 21.0, col::CYAN, 0.15); }
+        if here && app.is_held(Act::Edit) { c.bar_a(x, y - 10.0, bw, 21.0, col::CYAN, 0.15); }
         let lw = c.text(label, x + 6.0, y, Face::R12, col::DIM, Align::Left);
         if i == 0 { c.text(PHRASES[app.own_phrase()], x + bw - 8.0, y, Face::B13, if round { col::LOOP } else { col::TEXT }, Align::Right); }
         else if i == OWN_MINE { switch(c, x + bw - 8.0, y, own.mine.contains_key(&own.preset), colour); }
@@ -72,10 +72,10 @@ pub(super) fn draw_own(c: &mut Canvas, app: &App, colour: Color) {
             if own.locks.contains(p.key) { lock_icon(c, x + 12.0 + lw, y, col::LOCK); }
             let changed = app.own().set.contains_key(p.key);
             c.text(&p.show(v), x + bw - 8.0, y, Face::B13, if changed { col::TEXT } else { col::DIM }, Align::Right);
-            c.rect(x + 6.0, y + 9.0, bw - 14.0, 1.0, col::GUIDE);
+            c.bar(x + 6.0, y + 9.0, bw - 14.0, 1.0, col::GUIDE);
             let (a, b) = (p.place(p.default), p.place(v));
-            c.rect(x + 6.0, y + 9.0, (bw - 14.0) * b, 1.0, if changed { colour } else { col::BOX_DIM });
-            if changed { c.rect(x + 6.0 + (bw - 14.0) * a - 0.5, y + 7.0, 1.0, 4.0, col::DIM); }
+            c.bar(x + 6.0, y + 9.0, (bw - 14.0) * b, 1.0, if changed { colour } else { col::BOX_DIM });
+            if changed { c.bar(x + 6.0 + (bw - 14.0) * a - 0.5, y + 7.0, 1.0, 4.0, col::DIM); }
         }
         if here { c.stroke_rect(x, y - 10.0, bw, 21.0, col::CYAN); c.pop_at = Some((x, x + bw, y)); }
     }

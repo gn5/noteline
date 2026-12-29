@@ -32,6 +32,7 @@ impl Bits<'_> {
     }
     fn s(&mut self, n: u32) -> Result<i32, String> {
         if n == 0 { return Ok(0); }
+        if n > 32 { return Err("32-bit stereo FLAC with a side channel not read".into()); }
         let v = self.u(n)?;
         Ok(((v << (32 - n)) as i32) >> (32 - n))
     }

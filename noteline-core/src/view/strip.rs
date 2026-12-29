@@ -8,16 +8,18 @@ pub(super) fn seq_marks_near(app: &App, y: f32) -> bool {
 }
 
 /// The SEQ list as drawn: its rows (each slot, a folded section as one, then "+"), the cursor's, the first shown.
-struct SeqList { list: Vec<(usize, usize)>, cur_row: usize, first: usize }
+struct SeqList { list: Vec<(usize, usize)>, rows: usize, cur_row: usize, first: usize, dots: bool }
 impl SeqList {
     fn of(app: &App) -> SeqList {
         let list = app.seq_rows();
-        let rows = list.len() + 1;
-        let cur_row = list.iter().position(|(a, b)| (*a..=*b).contains(&app.seq_cur)).unwrap_or(list.len());
+        // minimal, the cursor elsewhere: a dot a row instead of the numbers, no "+", and what stands right of them closer
+        let dots = bare(app) && !(app.focus == Focus::Sequence && app.seq_field.is_none());
+        let rows = list.len() + usize::from(!dots);
+        let cur_row = list.iter().position(|(a, b)| (*a..=*b).contains(&app.seq_cur)).unwrap_or(rows - 1);
         let first = (cur_row as i32 - SEQ_ROWS as i32 / 2).clamp(0, (rows as i32 - SEQ_ROWS as i32).max(0)) as usize;
-        SeqList { list, cur_row, first }
+        SeqList { list, rows, cur_row, first, dots }
     }
-    fn rows(&self) -> usize { self.list.len() + 1 }
+    fn rows(&self) -> usize { self.rows }
     /// The row a slot is on ("+": past the last).
     fn row_of(&self, slot: usize) -> usize { self.list.iter().position(|(a, b)| (*a..=*b).contains(&slot)).unwrap_or(self.list.len()) }
     fn shown(&self) -> std::ops::Range<usize> { self.first..self.rows().min(self.first + SEQ_ROWS) }
@@ -26,9 +28,12 @@ impl SeqList {
 
 pub(super) fn draw_sequence(c: &mut Canvas, app: &App, playing_slot: Option<usize>) {
     let seq_focus = app.focus == Focus::Sequence;
-    let len = app.song.seq.len();
     // the list's rows: each slot, a folded section as one, then "+"
     let l = SeqList::of(app);
+    let dots = l.dots;
+    let left = if dots { 46.0 } else { 0.0 };
+    // the dots say which view (set of columns) is on screen: the first seven in the degrees' seven colours, 1 to 7, the rest grey
+    let dot = SIGN_COLORS.get(app.view.min(app.song.views().len().max(1) - 1)).copied().unwrap_or(0xbdbdbd);
     let (list, rows, cur_row, first) = (&l.list, l.rows(), l.cur_row, l.first);
     let row_of = |slot: usize| l.row_of(slot);
     let y_row = |i: usize| l.y(i);
@@ -38,19 +43,25 @@ pub(super) fn draw_sequence(c: &mut Canvas, app: &App, playing_slot: Option<usiz
     if rows > SEQ_ROWS {
         let (top, h) = (TOP - 9.0, (SEQ_ROWS as f32 - 1.0) * SEQ_SP + 18.0);
         let at = |s: f32| top + h * s / rows as f32;
-        let x = SEQ_X + 100.0;
-        c.rect(x, top, 2.0, h, 0x262626);
-        c.rect(x, at(first as f32), 2.0, at((first + SEQ_ROWS) as f32) - at(first as f32), 0x5a5a5a);
-        c.rect(x - 1.0, at(row_of(app.view_slot()) as f32 + 0.5) - 1.0, 4.0, 2.0, col::CYAN);
+        let x = SEQ_X + 100.0 - left;
+        c.bar(x, top, 2.0, h, 0x262626);
+        c.bar(x, at(first as f32), 2.0, at((first + SEQ_ROWS) as f32) - at(first as f32), 0x5a5a5a);
+        c.bar(x - 1.0, at(row_of(app.view_slot()) as f32 + 0.5) - 1.0, 4.0, 2.0, col::CYAN);
     }
     let shown = l.shown();
     if let Some((la, lb)) = app.song.loop_range {
         let (ra, rb) = (row_of(la), row_of(lb));
         if rb >= first && ra < first + SEQ_ROWS {                                       // when on screen
             let y0 = y_row(ra.max(first)) - 9.0; let y1 = y_row(rb.min(first + SEQ_ROWS - 1)) + 9.0;
-            c.rect(SEQ_X + 4.0, y0, 3.0, y1 - y0, col::LOOP); c.rect(SEQ_X + 4.0, y0, 8.0, 2.0, col::LOOP); c.rect(SEQ_X + 4.0, y1 - 2.0, 8.0, 2.0, col::LOOP);
+            c.bar(SEQ_X + 4.0, y0, 3.0, y1 - y0, col::LOOP); c.bar(SEQ_X + 4.0, y0, 8.0, 2.0, col::LOOP); c.bar(SEQ_X + 4.0, y1 - 2.0, 8.0, 2.0, col::LOOP);
         }
     }
+    // the selection: one block
+    if app.seq_anchor.is_some() {
+        let mut sel = shown.clone().filter(|i| list.get(*i).is_some_and(|&(s0, s1)| s0 >= a && s1 <= b));
+        if let Some(i) = sel.next() { let j = sel.next_back().unwrap_or(i); c.bar_a(SEQ_X + 12.0, y_row(i) - 11.0, 74.0, y_row(j) - y_row(i) + 22.0, col::SEL, 0.38); }
+    }
+    let (end, mut line) = (shown.end, None);              // (where the section's line on hand began)
     for i in shown {
         let y = y_row(i);
         let Some(&(s0, s1)) = list.get(i) else {
@@ -66,17 +77,19 @@ pub(super) fn draw_sequence(c: &mut Canvas, app: &App, playing_slot: Option<usiz
         let starts = sec.start == s0 && si > 0;
         let ends = app.song.sections.get(si + 1).is_some_and(|n| n.start == s1 + 1);
         let (ty, by) = (if starts { y - 8.0 } else { y - 11.0 }, if ends { y + 8.0 } else { y + 11.0 });
-        c.rect(SEQ_X - 3.0, ty, 3.0, by - ty, sc);
-        if app.seq_anchor.is_some() && s0 >= a && s1 <= b { c.rect_a(SEQ_X + 12.0, y - 11.0, 74.0, 22.0, col::SEL, 0.38); }
+        // (drawn whole with its last row on screen: one line with round ends)
+        let top = *line.get_or_insert(ty);
+        if ends || !list.get(i + 1).is_some_and(|_| i + 1 < end) { c.bar(SEQ_X - 3.0, top, 3.0, by - top, sc); line = None; }
         // the locks' slots: the same brackets as on the dot line
-        if app.player.lock_start.is_some_and(|l| (s0..=s1).contains(&l.0)) { c.rect(SEQ_X + 86.0, y - 6.0, 8.0, 2.0, col::LOOP); c.rect(SEQ_X + 86.0, y - 6.0, 2.0, 8.0, col::LOOP); }
-        if app.player.lock_end.is_some_and(|l| (s0..=s1).contains(&l.0)) { c.rect(SEQ_X + 86.0, y + 4.0, 8.0, 2.0, col::LOOP); c.rect(SEQ_X + 86.0, y - 2.0, 2.0, 8.0, col::LOOP); }
+        if app.player.lock_start.is_some_and(|l| (s0..=s1).contains(&l.0)) { c.bar(SEQ_X + 86.0 - left, y - 6.0, 8.0, 2.0, col::PLAY_LOCK); c.bar(SEQ_X + 86.0 - left, y - 6.0, 2.0, 8.0, col::PLAY_LOCK); }
+        if app.player.lock_end.is_some_and(|l| (s0..=s1).contains(&l.0)) { c.bar(SEQ_X + 86.0 - left, y + 4.0, 8.0, 2.0, col::PLAY_LOCK); c.bar(SEQ_X + 86.0 - left, y - 2.0, 2.0, 8.0, col::PLAY_LOCK); }
         if playing_slot.is_some_and(|p| (s0..=s1).contains(&p)) { c.triangle([(SEQ_X + 13.0, y - 5.0), (SEQ_X + 20.0, y), (SEQ_X + 13.0, y + 5.0)], col::CYAN); }
-        c.text(&slot_no(s0), SEQ_X + 23.0, y, Face::R12, col::DIM, Align::Left);
+        if !dots { c.text(&slot_no(s0), SEQ_X + 23.0, y, Face::R12, col::DIM, Align::Left); }
         // the slots' marks (a folded section: what each of its slots has, as far as they fit)
-        let mut mx = SEQ_X + 109.0;
-        for s in s0..=s1 { let m = app.song.mark(s); if !m.is_none() { mx += mark_signs(c, &m, mx, y, true, VX0 - 5.0, col::MARK) + 2.0; } }
+        let mut mx = SEQ_X + 109.0 - left;
+        for s in s0..=s1 { let m = app.song.mark(s); if !m.is_none() { mx += mark_signs(c, &m, mx, y, true, VX0 - 12.0, col::MARK) + 2.0; } }
         let here = i == cur_row;
+        if dots { c.disc(SEQ_X + 32.0, y, if here { 4.5 } else { 2.0 }, dot); continue; }
         let w = if sec.fold {
             // folded: how many slots it hides, in its colour
             let fc = if here { sc } else { dim(sc, 0.8) };
@@ -90,7 +103,6 @@ pub(super) fn draw_sequence(c: &mut Canvas, app: &App, playing_slot: Option<usiz
         };
         if here { c.stroke_rect(SEQ_X + 48.0, y - 11.0, (w + 12.0).clamp(33.0, 36.0), 22.0, if seq_focus && app.seq_field.is_none() { col::CYAN } else { col::BOX_DIM }); }
     }
-    let _ = len;
     if app.marks_map.is_some() && seq_focus { c.pop_at = Some((SEQ_X, VX0, y_row(cur_row))); }   // the marks map: drawn last, beside it
 }
 
@@ -124,7 +136,7 @@ pub(super) fn map_cx(i: usize) -> f32 { MAP_X + i as f32 * MAP_CW + MAP_CW / 2.0
 
 /// A cell of one of the strip's maps: its label, lit when it is where you are.
 pub(super) fn map_cell(c: &mut Canvas, cx: f32, cy: f32, cw: f32, label: &str, on: bool) {
-    if on { c.rect_a(cx - cw / 2.0 + 1.0, cy - 7.0, cw - 2.0, MAP_CH, col::CYAN, 0.16); }
+    if on { c.bar_a(cx - cw / 2.0 + 1.0, cy - 7.0, cw - 2.0, MAP_CH, col::CYAN, 0.16); }
     c.text(label, cx, cy, Face::B11, if on { col::CYAN } else { 0x5a5a5a }, Align::Center);
 }
 
@@ -153,7 +165,7 @@ pub(super) fn draw_views_list(c: &mut Canvas, app: &App) {
     for li in first..n.min(first + ROWS) {
         let y = y0 + (li - first) as f32 * MAP_CH;
         let on = li == cur;
-        if on { c.rect_a(x0 - 4.0, y - 7.0, VX0 - 24.0 - x0, MAP_CH, col::CYAN, 0.16); }
+        if on { c.bar_a(x0 - 4.0, y - 7.0, VX0 - 24.0 - x0, MAP_CH, col::CYAN, 0.16); }
         // a view none of whose columns plays (all muted, or something else soloed): its number dim
         let silent = !views[li].iter().any(|vi| app.song.audible(*vi));
         c.text(&(li + 1).to_string(), x0, y, Face::B11, if on { if silent { dim(col::CYAN, 0.5) } else { col::CYAN } } else if silent { 0x343434 } else { 0x5a5a5a }, Align::Left);
@@ -176,12 +188,12 @@ pub(super) fn draw_views_list(c: &mut Canvas, app: &App) {
                 let full = pat.get(vi).is_some_and(|v| !v.notes.is_empty() || !v.points.is_empty());
                 let k = if t.mute { col::MUTE } else if t.solo { col::SOLO } else if !audible { dim(track_color(app, vi), 0.3) }
                     else if full { track_color(app, vi) } else { dim(track_color(app, vi), 0.45) };
-                c.rect(x, y - 4.0, 3.0, 8.0, k);
+                c.bar(x, y - 4.0, 3.0, 8.0, k);
                 x += 7.0;
                 continue;
             }
             let audible = app.song.audible(vi);
-            c.rect(x, y - 4.0, 2.0, 8.0, if audible { track_color(app, vi) } else { dim(track_color(app, vi), 0.3) });
+            c.bar(x, y - 4.0, 2.0, 8.0, if audible { track_color(app, vi) } else { dim(track_color(app, vi), 0.3) });
             let full = pat.get(vi).is_some_and(|v| !v.notes.is_empty() || !v.points.is_empty());
             // the number in red while muted, yellow while soloed (no box: the list is narrow)
             let t = &app.song.tracks[vi];

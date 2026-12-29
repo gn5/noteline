@@ -60,16 +60,16 @@ fn row(c: &mut Canvas, app: &App, x: f32, y: f32, vw: f32, i: usize) {
     let shown = p.show(v);
     let vc = if changed { col::TEXT } else { col::DIM };
     c.text(&shown, x + vw, y, Face::B13, vc, Align::Right);
-    c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-    c.rect(x, y + 10.5, vw * p.place(v), 2.0, col::CYAN);
-    c.rect(x + vw * p.place(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
+    c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+    c.bar(x, y + 10.5, vw * p.place(v), 2.0, col::CYAN);
+    c.bar(x + vw * p.place(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
     // how it was when D + arrows began
     if let Some((_, was)) = app.cap.before.filter(|b| b.0 == i && (b.1 - v).abs() > 1e-6) {
-        c.rect(x + vw * p.place(was) - 0.5, y + 7.0, 1.0, 8.0, col::DIM);
+        c.bar(x + vw * p.place(was) - 0.5, y + 7.0, 1.0, 8.0, col::DIM);
     }
     if app.cap.param == Some(i) {
         c.pop_at = Some((x - 6.0, x + vw + 6.0, y));
-        if app.is_held(Act::Edit) { c.rect_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
+        if app.is_held(Act::Edit) { c.bar_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
         c.stroke_rect(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN);
     }
 }
@@ -79,8 +79,9 @@ fn draw_list(c: &mut Canvas, app: &App) {
     c.text("INSTRUMENT", 24.0, 80.0, Face::R12, col::DIM, Align::Left);
     let list = app.cap_list();
     if list.is_empty() {
-        c.text("No column plays a sound yet:", 24.0, 200.0, Face::R12, col::DIM, Align::Left);
-        c.text(&app.hint("pick one under SOUND on the tracks page ({F}+4)."), 24.0, 220.0, Face::R12, col::DIM, Align::Left);
+        for (i, t) in ["No column plays a sound", "yet: pick one under SOUND", "on the tracks page ({F}+4)."].iter().enumerate() {
+            c.text(&app.hint(t), 24.0, 200.0 + 20.0 * i as f32, Face::R12, col::DIM, Align::Left);
+        }
         return;
     }
     let step = if list.len() > 1 { (30.0f32).min((566.0 - 112.0) / (list.len() - 1) as f32) } else { 30.0 };
@@ -90,7 +91,7 @@ fn draw_list(c: &mut Canvas, app: &App) {
         let y = 112.0 + i as f32 * step;
         let colour = col::TRACK[*ch as usize % 16];
         let here = i == app.cap.inst;
-        c.rect(24.0, y - 8.0, 4.0, 16.0, colour);
+        c.bar(24.0, y - 8.0, 4.0, 16.0, colour);
         let shown = if *name == crate::sound::AU { inst_name(app, *ch) } else { name.to_uppercase() };
         let shown = super::status::clip_text(c, &shown, Face::B13, 120.0);
         c.text(&shown, 40.0, y, Face::B13, if here || picked.contains(ch) { col::TEXT } else { col::DIM }, Align::Left);
@@ -100,8 +101,8 @@ fn draw_list(c: &mut Canvas, app: &App) {
         if !on && picked.contains(ch) { c.text("·", 182.0, y, Face::B13, col::DIM, Align::Right); }
         if let Some(j) = app.cap_running(*ch) {
             let f = j.done.load(std::sync::atomic::Ordering::Relaxed) as f32 / j.total.max(1) as f32;
-            c.rect(40.0, y + 9.0, 150.0, 1.0, col::GUIDE);
-            c.rect(40.0, y + 8.5, 150.0 * f, 2.0, colour);
+            c.bar(40.0, y + 9.0, 150.0, 1.0, col::GUIDE);
+            c.bar(40.0, y + 8.5, 150.0 * f, 2.0, colour);
         }
         if here { c.stroke_rect(34.0, y - 11.0, 172.0, 22.0, if on_list { col::CYAN } else { col::BOX_DIM }); }
     }
@@ -117,7 +118,7 @@ fn draw_go(c: &mut Canvas, app: &App, s: &Spec, x: f32, gy: f32, vw: f32) {
     let (by, bh) = (gy + 16.0, 30.0);
     let label = if busy { "STOP".to_string() } else if chosen.len() > 1 { format!("CAPTURE {} TOGETHER", chosen.len()) } else { "CAPTURE".into() };
     let bc = if busy { col::MUTE } else { col::CYAN };
-    if here { c.rect_a(x - 6.0, by, vw + 12.0, bh, bc, if app.is_held(Act::Edit) { 0.3 } else { 0.15 }); }
+    if here { c.bar_a(x - 6.0, by, vw + 12.0, bh, bc, if app.is_held(Act::Edit) { 0.3 } else { 0.15 }); }
     c.stroke_rect(x - 6.0, by, vw + 12.0, bh, if here { bc } else { col::BOX_DIM });
     c.text(&label, x + vw / 2.0, by + bh / 2.0 + 1.0, Face::B13, if here { col::TEXT } else { bc }, Align::Center);
     let mut y = by + bh + 20.0;
@@ -148,8 +149,8 @@ fn draw_go(c: &mut Canvas, app: &App, s: &Spec, x: f32, gy: f32, vw: f32) {
             Stage::Failed(_) => ("failed".to_string(), col::MUTE),
         };
         c.text(&what, x + vw, y, Face::R12, wc, Align::Right);
-        c.rect(x, y + 9.0, vw, 1.0, col::GUIDE);
-        c.rect(x, y + 8.5, vw * done as f32 / j.total.max(1) as f32, 2.0, colour);
+        c.bar(x, y + 9.0, vw, 1.0, col::GUIDE);
+        c.bar(x, y + 8.5, vw * done as f32 / j.total.max(1) as f32, 2.0, colour);
         y += 22.0;
         // the take being recorded: its note and velocity, its sound as it comes
         if let (Some((note, vel, robin)), Stage::Recording) = (n.take, &n.stage) {
@@ -194,10 +195,10 @@ fn draw_plan(c: &mut Canvas, app: &App, s: &Spec, top: f32) {
     // the octaves
     for o in 1..=8 {
         let n = 12.0 * (o as f32 + 1.0);
-        c.rect(kx(n), py, 1.0, ph, col::GUIDE);
+        c.bar(kx(n), py, 1.0, ph, col::GUIDE);
         c.text(&format!("C{o}"), kx(n) + 3.0, bottom + 14.0, Face::R12, col::DIM, Align::Left);
     }
-    c.rect(x, py + ph, w, 1.0, col::GUIDE);
+    c.bar(x, py + ph, w, 1.0, col::GUIDE);
     // the takes: the capture of the list's channel (else the newest), what it has recorded
     let ch = app.cap_cur();
     let job = app.cap.jobs.iter().rev().find(|j| Some(j.ch) == ch).or(app.cap.jobs.last());
@@ -213,22 +214,22 @@ fn draw_plan(c: &mut Canvas, app: &App, s: &Spec, top: f32) {
             let got = now.as_ref().map_or(0, |n| n.got.iter().filter(|g| g.0 == note && g.1 == vel).count());
             let recording = now.as_ref().is_some_and(|n| n.take.is_some_and(|t| t.0 == note && t.1 == vel));
             let cell_w = (xb - xa - 1.0).max(1.0);
-            if recording { c.rect_a(xa, y + gap / 2.0, cell_w, lh - gap, col::CYAN, 0.5); }
+            if recording { c.bar_a(xa, y + gap / 2.0, cell_w, lh - gap, col::CYAN, 0.5); }
             else if got > 0 {
                 // as loud as it came out (a quiet layer dim)
                 let pk = now.as_ref().and_then(|n| n.got.iter().find(|g| g.0 == note && g.1 == vel)).map_or(1.0, |g| g.2);
-                c.rect_a(xa, y + gap / 2.0, cell_w, lh - gap, colour, 0.35 + 0.5 * pk.clamp(0.0, 1.0).sqrt());
-            } else { c.rect_a(xa, y + gap / 2.0, cell_w, lh - gap, colour, 0.2); }
+                c.bar_a(xa, y + gap / 2.0, cell_w, lh - gap, colour, 0.35 + 0.5 * pk.clamp(0.0, 1.0).sqrt());
+            } else { c.bar_a(xa, y + gap / 2.0, cell_w, lh - gap, colour, 0.2); }
             // round robins: a notch per take recorded
             if s.robins > 1 && lh > 10.0 {
                 for r in 0..s.robins {
                     let dx = xa + 4.0 + r as f32 * 7.0;
-                    if dx + 4.0 < xb { c.rect(dx, y + lh - gap - 7.0, 4.0, 4.0, if r < got { col::TEXT } else { col::BOX_DIM }); }
+                    if dx + 4.0 < xb { c.bar(dx, y + lh - gap - 7.0, 4.0, 4.0, if r < got { col::TEXT } else { col::BOX_DIM }); }
                 }
             }
         }
         // the note played: a tick on the axis
-        c.rect(kx(note as f32 + 0.5) - 0.5, py + ph, 1.0, 5.0, if zi == 0 || zi + 1 == s.notes.len() { col::TEXT } else { col::DIM });
+        c.bar(kx(note as f32 + 0.5) - 0.5, py + ph, 1.0, 5.0, if zi == 0 || zi + 1 == s.notes.len() { col::TEXT } else { col::DIM });
     }
     // the velocity of each layer, left of it
     if lh >= 12.0 {

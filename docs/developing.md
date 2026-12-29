@@ -36,6 +36,22 @@ The audio thread's work allocates nothing (an allocation can wait on a lock insi
 while songs play (fx of every kind, tempo changes, a host jumping, CCs, a sound changed while playing) and fail on one.
 They also check that a key costs the same in a song of 64 columns × 99 patterns as in a short one.
 
+The standard stress test, `noteline-core/tests/stress_play.rs` (its songs and conditions are in `tests/hard/mod.rs`), plays random
+songs under a tempo ramp, high latency (0.25 s, Bluetooth), a busy app, an audio restart, a very long song (64 columns, 480
+bars) and a host's transport, each alone and in every combination: every note has to be heard once, on time (1 ms) and
+for its length, and the playhead, the page and the RHY page's chain with it. `noteline-synth/tests/stress_sound.rs` plays the same
+runs through the built-in sounds. Whatever plays or times something new goes into `Piece::new` (what the song
+has, and the `Want`s it should sound like) or `Run::hands` (what is done meanwhile). Both run with `./test.sh` (about 5
+seconds); a long run, and one run alone with every note it handed out:
+
+```sh
+SEEDS=50 cargo test --release -p noteline-core --test stress_play
+```
+
+```sh
+TRACE=1 HARD=45 SEED=134 cargo test --release -p noteline-core --test stress_play -- --nocapture
+```
+
 The fuzzers run short by default; a long run, in release:
 
 ```sh
@@ -54,7 +70,7 @@ their licence texts, and the build scripts copy it with `LICENSE` into each bund
 
 ## Next
 
-- A meter per bar (now 1–7 beats and 1–9 ticks a beat for the whole song).
+- Ticks a beat per bar (the meter can change per bar, the ticks are the whole song's).
 
 
 ## Building without the sounds

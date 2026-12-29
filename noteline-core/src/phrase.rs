@@ -41,7 +41,13 @@ impl Rec {
     pub fn up(&mut self) { self.down = 0; }
     /// The last phrase played, if there was one.
     pub fn phrase(&self) -> Option<Vec<Ev>> {
-        if self.notes >= FEWEST { Some(self.ev.clone()) } else { Some(self.kept.clone()).filter(|k| !k.is_empty()) }
+        let mut ev = if self.notes >= FEWEST { self.ev.clone() } else { Some(self.kept.clone()).filter(|k| !k.is_empty())? };
+        // taken with a key still down: it comes up at the end of the round
+        let (mut down, end) = (0u128, ev.last()?.0);
+        for (_, m) in &ev { match m[0] & 0xF0 { 0x90 if m[2] > 0 => down |= 1 << (m[1] & 127), 0x80 | 0x90 => down &= !(1 << (m[1] & 127)), _ => {} } }
+        ev.truncate(MOST - down.count_ones() as usize);
+        ev.extend((0..128u8).filter(|n| down >> n & 1 == 1).map(|n| (end, [0x80, n, 0])));
+        Some(ev)
     }
 }
 

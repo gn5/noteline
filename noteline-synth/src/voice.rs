@@ -21,7 +21,7 @@ pub(crate) struct Frame<'a> {
     /// any modulation set (else the voice's `Mods` stay 0)
     pub modding: bool,
     /// the channel's smoothed bend (semitones), its aftertouch, the mod wheel, a wind controller's breath and plate, its free-running LFOs' phases and random values
-    pub bend: f32, pub at: f32, pub wheel: f32, pub wind: [f32; 2], /** SLUR EDGE now */ pub edge: f32, pub lph: [f32; 3], pub lrnd: [f32; 3],
+    pub bend: f32, pub at: f32, pub wheel: f32, pub wind: [f32; 2], /** SLUR EDGE now */ pub edge: f32, pub lph: [f64; 3], pub lrnd: [f32; 3],
     /// the multi sound's multisample (None: still loading, or none picked)
     pub multi: Option<&'a multi::Multi>,
 }
@@ -79,10 +79,10 @@ impl Voice {
             let l = t.lfo[k];
             if l.dest == 0 { continue; }
             let val = match l.mode {
-                modlfo::FREE => modlfo::shape(l.shape, f.lph[k], f.lrnd[k]),
+                modlfo::FREE => modlfo::shape(l.shape, f.lph[k] as f32, f.lrnd[k]),
                 modlfo::HOLD => self.lhold[k],
                 m => {
-                    let x = modlfo::shape(l.shape, self.lph[k], self.lrnd[k]);
+                    let x = modlfo::shape(l.shape, self.lph[k] as f32, self.lrnd[k]);
                     if modlfo::advance(&mut self.lph[k], f.linc[k], m) { self.lrnd[k] = noise.next(); }
                     x
                 }
@@ -125,7 +125,7 @@ impl Voice {
         let lhz = if t.lfo_beats > 0.0 { 1.0 / (f.beat * t.lfo_beats) } else { t.vib_hz };
         let vd = t.vib_cents * a.vib + a.vib_cents;
         let (lph, lfo, vib) = if t.vib_human > 0.0 { self.vib.tick(t.vib_human, lhz, vd, a.vib_now, t.lfo_beats > 0.0, self.t, f.sr, noise) } else {
-            let lph = self.t * lhz * TAU;
+            let lph = if self.late[0] != 0.0 { (self.t * lhz + self.late[0]) * TAU } else { self.t * lhz * TAU };
             let lfo = if lhz > 0.0 { lph.sin() } else { 0.0 };
             // vibrato after a quarter second (from the start with some articulations)
             let vib = if vd <= 0.0 { 0.0 } else if a.vib_now { lfo * vd } else if self.t > 0.25 { lfo * vd * ((self.t - 0.25) * 2.0).min(1.0) } else { 0.0 };
@@ -142,7 +142,7 @@ impl Voice {
         if a.dive != 0.0 { semis -= a.dive * (self.t * 1000.0 / a.dive_ms.max(1.0)).min(1.0); }
         if a.flutter > 0.0 { semis += a.flutter * (self.t * a.flutter_hz * TAU).sin(); }
         // an articulation's arpeggio, on the step clock (`arp_ms` in 60 Hz frames' worth: at SPEED 60 Hz as written)
-        if !a.arp.is_empty() && a.arp_ms > 0.0 { semis += a.arp[(self.t * f.srate * (1000.0 / 60.0) / a.arp_ms) as usize % a.arp.len()] as f32; }
+        if !a.arp.is_empty() && a.arp_ms > 0.0 { semis += a.arp[((self.t * f.srate + self.late[1]) * (1000.0 / 60.0) / a.arp_ms) as usize % a.arp.len()] as f32; }
         let base = if t.nes { nes_hz(midi_hz(semis)) } else { midi_hz(semis) };
         let vm = if vib != 0.0 { 2f32.powf(vib / 1200.0) } else { 1.0 };
         Pitch { base, vm, lfo, lph, lhz }
@@ -171,6 +171,7 @@ impl Voice {
             // the multi sound: its sample in place of the oscillators, at the note's pitch; VEL LEVEL: how much the velocity
             // changes the level (`amp` multiplies by it; the layers already make a soft note softer)
             let Some(m) = f.multi else { return (0.0, 0.0) };
+            self.smp.env = self.env.level;
             let (l, r) = self.smp.tick(m, base * vm, &t.smp, sr);
             let g = (1.0 - t.smp.vel_level * (1.0 - self.vel.min(1.0))) / self.vel.max(0.02);
             return (l * g, r * g);
@@ -514,6 +515,7 @@ impl Voice {
         let fresh = !v.env.active();
         v.vib.strike(t.vib_human, s.vib);
         v.note = s.note; v.held = true; v.vel_to = s.vel; v.age = s.clock; (v.t, v.tn) = (0.0, 0);
+        v.late = [0.0; 2];
         (v.lph, v.lrnd, v.lhold, v.at, v.nrnd) = ([0.0; 3], s.lrnd, s.lhold, 0.0, s.nrnd);
         let seeds = s.seeds;
         if fresh {

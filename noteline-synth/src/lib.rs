@@ -287,7 +287,8 @@ struct Voice {
     /// the second filter (FILTER 2): high pass and low pass, left and right
     /// the LFOs' phases (0..1) and random values, the value each had when the note started (MODE hold); the aftertouch
     /// on its key (poly pressure, 0..1)
-    lph: [f32; 3], lrnd: [f32; 3], lhold: [f32; 3], at: f32,
+    /** what the tempo's changes since the strike owe the synced LFO (turns) and the steps */ late: [f32; 2],
+    lph: [f64; 3], lrnd: [f32; 3], lhold: [f32; 3], at: f32,
     /// FX before the filter: the sample-rate reduction's count and held sample; the second stage of LOW 4, the combs
     fx_n: f32, fx_v: (f32, f32),
     /// the modulation envelopes (ENV 1-3); the filter envelope's time (seconds since it started: with ENV RESET off a
@@ -320,7 +321,7 @@ impl Voice {
         Voice { note: 0, held: false, vel: 0.0, kn: 0.0, vel_to: 0.0, age: 0, t: 0.0, ph: PH0, ph3: 0.66, fm_ph: 0.0, mph: [0.0; 7], goff: 0.0, gk: 0.0, soff: 0.0, sk: 0.0,
             rel_t: -1.0, mute: 0.0, dead: false, art: PLAIN, env: Adsr::default(), fl: voice::Filters::default(), mac: Default::default(), phys: Default::default(), wt: Default::default(),
             lfsr: [1; 8], lfsr3: 1,
-            lph: [0.0; 3], lrnd: [0.0; 3], lhold: [0.0; 3], at: 0.0, fx_n: 0.0, fx_v: (0.0, 0.0), menv: [Adsr::default(); 3], ft: 0.0, fm_y: 0.0, fm2_ph: 0.0, sph: 0.0, nrnd: 0.0, ph4: 0.4, drift: [0.0; 8], aim: [0.0; 8], till: 0.0, bf: Svf::default(), bfg: (f32::NAN, 0.0), benv: Adsr::default(), vib: voice::Vib::default(), smp: Default::default(), tn: 0, ftn: 0, rn: 0, watch: false, seen: voice::Seen::default(), xf: Default::default() }
+            late: [0.0; 2], lph: [0.0; 3], lrnd: [0.0; 3], lhold: [0.0; 3], at: 0.0, fx_n: 0.0, fx_v: (0.0, 0.0), menv: [Adsr::default(); 3], ft: 0.0, fm_y: 0.0, fm2_ph: 0.0, sph: 0.0, nrnd: 0.0, ph4: 0.4, drift: [0.0; 8], aim: [0.0; 8], till: 0.0, bf: Svf::default(), bfg: (f32::NAN, 0.0), benv: Adsr::default(), vib: voice::Vib::default(), smp: Default::default(), tn: 0, ftn: 0, rn: 0, watch: false, seen: voice::Seen::default(), xf: Default::default() }
     }
     /// Let go: its envelopes (the level's and ENV 1-3) go into their release.
     fn let_go(&mut self) {
@@ -382,7 +383,7 @@ struct Chan {
     /// the free LFOs' phases and random values (MODE free and hold: the channel's, shared by its notes); the channel's
     /// aftertouch (0..1); the newest voice's modulation of the FX after the filter (bits, rate, overdrive) and the
     /// sample-rate reduction's count and held sample there
-    lph: [f32; 3], lrnd: [f32; 3], at: f32, post: [f32; 6], fx_n: f32, fx_v: (f32, f32),
+    lph: [f64; 3], lrnd: [f32; 3], at: f32, post: [f32; 6], fx_n: f32, fx_v: (f32, f32),
     /// the SOUNDS page watches this channel: its newest voice keeps what it did (`Voice::seen`)
     watched: bool,
     /// when its last note started (`Synth::samples`)
@@ -522,7 +523,7 @@ impl Chan {
     fn tonal(&mut self, linc: [f32; 3], sr: f32, beat: f32, hold: f32, noise: &mut Noise) -> (f32, f32, bool) {
         let c = self;
         let (mut x, mut y, mut any) = (0.0f32, 0.0f32, false);
-        let t = c.tone;
+        let t = &c.tone;
         c.bend_s += (c.bend - c.bend_s) * (1.0 - (-1.0 / (0.004 * sr)).exp());   // no zipper between bend steps
         // (the breath and the plate too: 7 bits over 4 octaves of cutoff would be heard stepping)
         if c.wind_s != c.wind { for i in 0..2 { let d = c.wind[i] - c.wind_s[i]; let k = 1.0 / (if i == 0 { WindSet::lag(d) } else { 0.004 } * sr); c.wind_s[i] = if d.abs() < 1e-5 { c.wind[i] } else { c.wind_s[i] + d * k }; } }
@@ -543,29 +544,29 @@ impl Chan {
         let newest = c.voices.iter().enumerate().filter(|(_, v)| v.env.active()).max_by_key(|(_, v)| v.age).map_or(usize::MAX, |(i, _)| i);
         let (mut px, mut py, mut pf) = (0.0f32, 0.0f32, None);
         let held = c.multi.take();
-        let f = voice::Frame { t: &t, sr, beat, srate, linc, modding, bend: c.bend_s, at: c.at, wheel: c.wheel, wind: c.wind_s, edge, lph: c.lph, lrnd: c.lrnd, multi: held.as_deref() };
+        let f = voice::Frame { t, sr, beat, srate, linc, modding, bend: c.bend_s, at: c.at, wheel: c.wheel, wind: c.wind_s, edge, lph: c.lph, lrnd: c.lrnd, multi: held.as_deref() };
         for vi in 0..c.voices.len() {
             if !c.voices[vi].env.active() { continue; }
             any = true;
-            let step = (c.voices[vi].t * srate) as usize;
+            let step = (c.voices[vi].t * srate + c.voices[vi].late[1]) as usize;
             // CHORD: the held key whose turn it is (none held: the last one, ringing out)
             if t.chord != 0 { if let Some(n) = c.chord_note(t.chord, step) { c.voices[vi].note = n; c.voices[vi].kn = n as f32; } }
             let v = &mut c.voices[vi];
             v.settle_note(sr);
             v.watch = c.watched && vi == newest;
-            let sv = voice::StepVals::of(&t, step);
+            let sv = voice::StepVals::of(t, step);
             let md = v.modulation(&f, noise);
             if modding && vi == newest { c.post = [md[modlfo::BITS], md[modlfo::RATE], md[modlfo::DRIVE], md[modlfo::WAH], md[modlfo::ROTARY], md[modlfo::VOWEL]]; }
-            let fe = v.filter_env(&t);
-            let (e, rel) = v.level(&t, &md, sr);
+            let fe = v.filter_env(t);
+            let (e, rel) = v.level(t, &md, sr);
             let p = v.pitch(&f, &md, sv.note, rel, noise);
-            v.drift(&t, sr, noise);
+            v.drift(t, sr, noise);
             let (mut ol, mut or) = v.oscillators(&f, &md, &p, fe, &sv, noise);
             let fc = v.cutoff(&f, &md, fe, p.lfo, sv.cut);
-            let fs = voice::FiltSet::of(&t, &md, fc, sr);
+            let fs = voice::FiltSet::of(t, &md, fc, sr);
             if v.watch { v.seen = voice::Seen { fc, res: fs.res, fe, bhz: fs.bhz, bwid: fs.bwid, ..v.seen }; }
             let xg = v.fade();
-            let amp = v.amp(&t, &md, e, sv.vol, &p, edge) * xg * into;
+            let amp = v.amp(t, &md, e, sv.vol, &p, edge) * xg * into;
             if v.dead { let n = noise.next() * 0.6 * (-v.t / 0.006).exp(); ol += n; or += n; }   // the pick's chk
             // FX before the filter, on this voice (FX ROUTE pre)
             if t.pre != 0 {
@@ -573,7 +574,7 @@ impl Chan {
                 if t.pre & 2 != 0 { (ol, or) = hold_rate(&mut v.fx_n, &mut v.fx_v, ol, or, (t.srr + md[modlfo::RATE]).clamp(0.0, 1.0), hold); }
                 if t.pre & 4 != 0 { let o = (t.od + md[modlfo::DRIVE]).clamp(0.0, 1.0); (ol, or) = (overdrive(ol, o), overdrive(or, o)); }
             }
-            (ol, or) = v.fl.pre((ol, or), &t, &fs, sr);
+            (ol, or) = v.fl.pre((ol, or), t, &fs, sr);
             // PAN moved: this voice to one side
             let (pl, pr) = if md[modlfo::PAN] != 0.0 { let p = md[modlfo::PAN].clamp(-1.0, 1.0); ((1.0 - p).min(1.0), (1.0 + p).min(1.0)) } else { (1.0, 1.0) };
             if t.x.para {
@@ -582,18 +583,18 @@ impl Chan {
                 py += or * amp * pr;
                 if vi == newest { pf = Some(fs); }
             } else {
-                let (fl, fr) = v.fl.run((ol, or), &t, &fs, sr);
+                let (fl, fr) = v.fl.run((ol, or), t, &fs, sr);
                 x += fl * amp * pl;
                 y += fr * amp * pr;
             }
-            if let Some(b) = v.breath(&t, &md, rel, sr, noise) { let b = b * into; x += b * xg * pl; y += b * xg * pr; }
+            if let Some(b) = v.breath(t, &md, rel, sr, noise) { let b = b * into; x += b * xg * pl; y += b * xg * pr; }
             if let Some(ck) = v.click(noise) { x += ck * xg; y += ck * xg; }
             v.tick_time(sr);
         }
         // PARA: the voices' sum through the one filter, set by the newest note (its cutoff, its envelope: a new
         // note opens it again for the whole chord)
         if let Some(fs) = pf {
-            let (fl, fr) = c.para.run((px, py), &t, &fs, sr);
+            let (fl, fr) = c.para.run((px, py), t, &fs, sr);
             x += fl;
             y += fr;
         }
@@ -668,7 +669,7 @@ impl Chan {
                 (a * far, b * far)
             };
             (ax + a * mix, ay + b * mix) }
-        } else { (ax, ay) };
+        } else { c.delay.empty(); (ax, ay) };
         // a second patch: what came out of the first through it too, or the note, both side by side
         let two = c.tone.delay2;
         let (ex, ey) = if let Some(p) = delays::of(delays::SECOND, two.patch as usize) {
@@ -681,7 +682,7 @@ impl Chan {
                 let (a, b, note) = delays::beside(one, mix, c.delay2.note(), two.mix);
                 (a * ex + b * sx - note * ax, a * ey + b * sy - note * ay)
             } else { (sx, sy) }
-        } else { (ex, ey) };
+        } else { c.delay2.empty(); (ex, ey) };
         let p = c.tone.pan;
         let (ex, ey) = if p == 0.0 { (ex, ey) } else { (ex * (1.0 - p).min(1.0), ey * (1.0 + p).min(1.0)) };   // balance
         (ex, ey)
@@ -732,7 +733,7 @@ impl Chan {
         c.last_note = note as f32;
         let glide = c.tone.glide > 0.0 && legato;
         // the LFOs start with the note (MODE hold: each keeps what the free one is at now)
-        let lhold = [0, 1, 2].map(|k| modlfo::shape(c.tone.lfo[k].shape, c.lph[k], c.lrnd[k]));
+        let lhold = [0, 1, 2].map(|k| modlfo::shape(c.tone.lfo[k].shape, c.lph[k] as f32, c.lrnd[k]));
         let lrnd = [noise.next(), noise.next(), noise.next()];
         let nrnd = noise.next();
         // DRIFT: where each copy and the filter start (and head first); PHASE random: where the oscillators start
@@ -743,11 +744,18 @@ impl Chan {
         let ft0 = if c.tone.freset { (0.0, 0) } else { c.voices.iter().filter(|v| v.env.active()).max_by_key(|v| v.age).map_or((0.0, 0), |v| (v.ft, v.ftn)) };
         let s = voice::Strike { note, vel, art, goff: if glide { from - note as f32 } else { 0.0 }, mute: c.art_mute, dead: c.art_dead,
             lhold, lrnd, nrnd, seeds, vib, ft0, clock };
-        let t = c.tone;
-        c.voices[i].strike(s, &t, sr);
+        let t = &c.tone;
+        // (VEL LEVEL as `oscillators` has it: how loud the sample of a note at that velocity comes out)
+        let level = |v: f32| 1.0 - t.smp.vel_level * (1.0 - v.min(1.0));
+        let was = c.voices[i].env.active().then(|| (c.voices[i].smp, level(c.voices[i].vel) / level(vel).max(0.05)));
+        c.voices[i].strike(s, t, sr);
         if t.smp.on {
             match c.multi.as_deref() {
-                Some(m) => { let r = noise.next(); c.voices[i].smp.strike(m, note, vel, &t.smp, &mut c.turn, r); }
+                Some(m) => {
+                    let r = noise.next();
+                    c.voices[i].smp.strike(m, note, vel, &t.smp, &mut c.turn, r);
+                    if let Some((old, g)) = was { c.voices[i].smp.cut_from(&old, g); }
+                }
                 None => c.voices[i].smp = Default::default(),
             }
         }
@@ -796,6 +804,8 @@ pub struct Synth {
     samples: u64,
     /// the same when the song was last followed
     followed: u64,
+    /// the channels a CC 2 column of the song blows (bits)
+    breath_cols: u16,
     noise: Noise,
     /// the master's reverb level and overall level (gains), the rest of its settings, its EQ (low and high shelves, left
     /// and right), whether the EQ does anything, the glue's follower coefficients and slope
@@ -831,13 +841,25 @@ impl Synth {
         params::prepare();
         multi::bank::start();
         let sr = sample_rate.max(8000.0);
-        Synth { sr, chans: (0..16).map(|_| Chan::new(sr)).collect(), reverb: Reverb::new(sr), bpm: 120.0, free_delay: 0.0, clock: 0, samples: 0, followed: 0, noise: Noise(0x1234_5678), wet: 1.0, master: 1.0, mset: params::MasterSet::default(), glue_comp: Comp::default(), meq: [Biquad::default(); 4], eq_on: false, glue_k: (0.0, 0.0, 0.75), rev_at: 0, pre_peak: 0.0, vals: Box::new([[0.0; MAX_PARAMS]; 17]), set_print: None, meters: noteline_core::sound::new_meters(), held: [0.0; 17], live_last: [0.0; noteline_core::sound::LIVE_VALS], ext_peak: [0.0; 16], ins: Box::new(InsBufs::new()), quiet: usize::MAX / 2, cross: xfade::Cross::new(sr), blown: false }
+        Synth { sr, chans: (0..16).map(|_| Chan::new(sr)).collect(), reverb: Reverb::new(sr), bpm: 120.0, free_delay: 0.0, clock: 0, samples: 0, followed: 0, breath_cols: 0, noise: Noise(0x1234_5678), wet: 1.0, master: 1.0, mset: params::MasterSet::default(), glue_comp: Comp::default(), meq: [Biquad::default(); 4], eq_on: false, glue_k: (0.0, 0.0, 0.75), rev_at: 0, pre_peak: 0.0, vals: Box::new([[0.0; MAX_PARAMS]; 17]), set_print: None, meters: noteline_core::sound::new_meters(), held: [0.0; 17], live_last: [0.0; noteline_core::sound::LIVE_VALS], ext_peak: [0.0; 16], ins: Box::new(InsBufs::new()), quiet: usize::MAX / 2, cross: xfade::Cross::new(sr), blown: false }
     }
     pub fn sample_rate(&self) -> f32 { self.sr }
     /// Write the levels into the app's meters (`App::meters`); call it with them before rendering.
     pub fn share_meters(&mut self, m: &noteline_core::sound::Meters) { if !std::sync::Arc::ptr_eq(&self.meters, m) { self.meters = m.clone(); } }
     /// The tempo, for the delays (a dotted 8th).
-    pub fn set_bpm(&mut self, bpm: f32) { self.bpm = bpm.clamp(20.0, 999.0); }
+    pub fn set_bpm(&mut self, bpm: f32) {
+        let (was, now) = (60.0 / self.bpm, 60.0 / bpm.clamp(20.0, 999.0));
+        self.bpm = bpm.clamp(20.0, 999.0);
+        if was == now { return; }
+        // the notes sounding go on from where they are: their synced LFO and steps don't jump
+        for c in self.chans.iter_mut().chain(self.cross.chans()) {
+            let (b, sp) = (c.tone.lfo_beats, c.tone.speed);
+            for v in c.voices.iter_mut().filter(|v| v.env.active()) {
+                if b > 0.0 { v.late[0] += v.t / b * (1.0 / was - 1.0 / now); }
+                v.late[1] += v.t * (steps::rate(sp, was) - steps::rate(sp, now));
+            }
+        }
+    }
     pub fn patch(&self, ch: usize) -> Patch { self.chans.get(ch).map_or(Patch::Off, |c| c.patch) }
     /// What channel `ch` (0..16) plays. A change starts the channel afresh (nothing allocated: it may come while playing).
     pub fn set_patch(&mut self, ch: usize, p: Patch) {
@@ -862,7 +884,8 @@ impl Synth {
                 c.on_at = self.samples;
                 if c.patch == Patch::Drums { c.xf_next = None; c.kit.hit(msg[1], vel, &mut self.noise, &art); return; }
                 // the breath left at nothing by a wind controller that was played here a while ago: this note is somebody else's
-                if c.wind[0] == 0.0 && !self.blown && self.samples - c.wind_at > (self.sr * 0.25) as u64 { c.wind[0] = 1.0; }
+                // (but a CC 2 column of the song rests at nothing where it says so: the player sends its changes only)
+                if c.wind[0] == 0.0 && !self.blown && self.breath_cols & (1 << ch) == 0 && self.samples - c.wind_at > (self.sr * 0.25) as u64 { c.wind[0] = 1.0; }
                 self.clock += 1;
                 c.note_on(msg[1], vel, art, self.clock, self.sr, &mut self.noise);
             }
@@ -879,7 +902,11 @@ impl Synth {
             // CC 1 drives MOD 2's WHEEL when it goes somewhere (else VIBRATO, as before)
             0xB0 if msg[1] == 1 && c.tone.x.mw_mod.dest != 0 => c.wheel = msg[2] as f32 / 127.0,
             // a wind controller's breath and its plate (WIND); neither drives anything else
-            0xB0 if msg[1] == 2 => { c.wind[0] = msg[2] as f32 / 127.0; c.wind_at = self.samples; }
+            0xB0 if msg[1] == 2 => {
+                c.wind[0] = msg[2] as f32 / 127.0; c.wind_at = self.samples;
+                // (nothing sounds to smooth it for, and an idle channel doesn't: the next note began on the way down from full)
+                if msg[2] == 0 && !c.voices.iter().any(|v| v.env.active()) { c.wind_s[0] = 0.0; }
+            }
             0xB0 if msg[1] == 11 => c.wind[1] = msg[2] as f32 / 127.0,
             // reset all controllers (sent when a song is loaded): what CCs drove goes back to the song's settings
             0xB0 if msg[1] == 121 => { c.art_mute = 0.0; c.art_dead = false; c.art_kind = 0; c.bend = 0.0; c.at = 0.0; c.wheel = 0.0; c.wind = NO_WIND; c.xf_next = None; if !c.cc_over.is_empty() { c.cc_over.clear(); self.apply_ch(ch); } }
@@ -1096,11 +1123,11 @@ impl Synth {
                 // how much of it the newest note lets through (FADE)
                 let fade = newest.map_or(1.0, |v| l.fade_gain(v.t));
                 if matches!(l.mode, modlfo::FREE | modlfo::HOLD) {
-                    if awake { put(snd::LIVE_LFO + k, [c.lph[k], modlfo::shape(l.shape, c.lph[k], c.lrnd[k]), fade], Some(true)); }
+                    if awake { put(snd::LIVE_LFO + k, [c.lph[k] as f32, modlfo::shape(l.shape, c.lph[k] as f32, c.lrnd[k]), fade], Some(true)); }
                 } else if let Some(v) = newest {
                     // one / half stop at the end of their cycle / half
                     let end = match l.mode { modlfo::ONE => 1.0, modlfo::HALF => 0.5, _ => f32::MAX };
-                    put(snd::LIVE_LFO + k, [v.lph[k], modlfo::shape(l.shape, v.lph[k], v.lrnd[k]), fade], Some(v.lph[k] < end));
+                    put(snd::LIVE_LFO + k, [v.lph[k] as f32, modlfo::shape(l.shape, v.lph[k] as f32, v.lrnd[k]), fade], Some((v.lph[k] as f32) < end));
                 }
             }
             if let Some(v) = newest {
@@ -1211,11 +1238,18 @@ impl Synth {
         if at < n { self.render_from(&mut l[at..n], &mut r[at..n], part(at, n), ins, bus(at, n)); }
     }
 
+    /// Silent now, and nothing left of it: every effect and the reverb empty (what they held would come out when it is played again).
+    pub(crate) fn silence(&mut self) {
+        for c in 0..16 { self.midi([0xB0 | c, 120, 0]); }
+        for c in &mut self.chans { if c.patch != Patch::Off { c.sleep(); for v in &mut c.voices { v.smp = Default::default(); } } c.idle = usize::MAX / 2; }
+        self.reverb.clear();
+        self.quiet = usize::MAX / 2;
+    }
     /// Anything still sounding (voices, drums, delay / reverb tails)?
     pub fn busy(&self) -> bool { let a = self.sleep_after(); self.cross.on || self.chans.iter().any(|c| c.patch != Patch::Off && c.idle <= a) || self.quiet <= (self.sr * 0.5) as usize }
     /// How long a channel stays awake after it last made a sound: longer than its delay's longest time (2 beats, or a
     /// free time's seconds: `free_delay`), so a repeat still on its way keeps it awake.
-    fn sleep_after(&self) -> usize { ((0.5 + (2.0 * 60.0 / self.bpm).max(self.free_delay)) * self.sr) as usize }
+    fn sleep_after(&self) -> usize { ((0.5 + 1.5 * (2.0 * 60.0 / self.bpm).max(self.free_delay)) * self.sr) as usize }
 }
 
 impl Synth {
@@ -1289,8 +1323,11 @@ pub fn patches(song: &noteline_core::model::Song) -> [Patch; 16] {
 
 impl Synth {
     /// Follow the song: each channel's patch and the tempo. Cheap, and allocates nothing: call it before every block.
-    pub fn follow(&mut self, song: &noteline_core::model::Song) {
-        self.set_bpm(song.bpm as f32);
+    pub fn follow(&mut self, song: &noteline_core::model::Song) { self.follow_at(song, song.bpm) }
+    /// The same at the tempo heard now (`Player::bpm_at`: a tempo column's).
+    pub fn follow_at(&mut self, song: &noteline_core::model::Song, bpm: f64) {
+        self.set_bpm(bpm as f32);
+        self.breath_cols = song.tracks.iter().enumerate().filter(|(i, t)| t.cc() == Some(2) && song.audible(*i)).fold(0, |m, (_, t)| m | 1 << (t.ch & 15));
         let ps = patches(song);
         let print = fingerprint(&song.sound_set);
         let n = (self.samples - self.followed) as usize;

@@ -60,7 +60,7 @@ fn draw_settings(c: &mut Canvas, app: &App) {
     for (i, r) in app.rhythm_rows().iter().enumerate() {
         let y = TOP + i as f32 * SEQ_SP;
         let here = zone == Some(RhyZone::Settings) && inner.row == Some(*r);
-        if here && app.is_held(Act::Edit) { c.rect_a(STRIP_L - 6.0, y - 11.0, xr - STRIP_L + 12.0, 22.0, col::CYAN, 0.15); }
+        if here && app.is_held(Act::Edit) { c.bar_a(STRIP_L - 6.0, y - 11.0, xr - STRIP_L + 12.0, 22.0, col::CYAN, 0.15); }
         let lw = c.text(r.label(), STRIP_L, y, Face::R12, if here { col::TEXT } else { col::DIM }, Align::Left);
         if let RhyRow::On | RhyRow::Follow = r { switch(c, xr, y, if *r == RhyRow::On { inner.on } else { inner.follow }, track_color(app, 0)); }
         else {
@@ -78,7 +78,7 @@ fn draw_pages(c: &mut Canvas, app: &App, zone: RhyZone, playing: Option<(usize, 
     for p in 0..PAGES {
         let (y, here) = (CHAIN_Y + p as f32 * CHAIN_SP, p == cur);
         let used = (0..PAGE_CHAINS).any(|k| !app.rhythm_chain(p * PAGE_CHAINS + k).steps.is_empty());
-        if here { c.rect_a(X - 6.0, y - 13.0, 40.0, 26.0, colour, 0.16); }
+        if here { c.bar_a(X - 6.0, y - 13.0, 40.0, 26.0, colour, 0.16); }
         if playing.is_some_and(|q| q.0 / PAGE_CHAINS == p) { c.triangle([(X - 1.0, y - 5.0), (X + 6.0, y), (X - 1.0, y + 5.0)], col::CYAN); }
         c.text(&(p + 1).to_string(), X + 17.0, y, Face::B16, if here { col::TEXT } else if used { col::DIM } else { 0x4a4a4a }, Align::Center);
         if here { c.stroke_rect(X - 6.0, y - 13.0, 40.0, 26.0, if zone == RhyZone::Pages { col::CYAN } else { col::BOX_DIM }); }
@@ -97,16 +97,16 @@ fn draw_chains(c: &mut Canvas, app: &App, zone: RhyZone, playing: Option<(usize,
         let i = app.rhythm_page() * PAGE_CHAINS + n;
         let (y, here) = (CHAIN_Y + n as f32 * CHAIN_SP, i == cur);
         let ch = app.rhythm_chain(i);
-        if here { c.rect_a(x0 - 6.0, y - 13.0, RIGHT - x0 + 6.0, 26.0, colour, 0.09); }
+        if here { c.bar_a(x0 - 6.0, y - 13.0, RIGHT - x0 + 6.0, 26.0, colour, 0.09); }
         // the arrow: the chain that sounds now; nothing playing: the one that will
         if playing.map_or(here, |p| p.0 == i) {
             let k = if playing.is_some() { col::CYAN } else { 0x6a6a6a };
             c.triangle([(x0 + 1.0, y - 5.0), (x0 + 8.0, y), (x0 + 1.0, y + 5.0)], k);
         }
         c.text(&(n + 1).to_string(), x0 + 17.0, y, Face::B16, if here { colour } else if ch.steps.is_empty() { 0x4a4a4a } else { col::DIM }, Align::Left);
-        if let (true, Some((a, b))) = (here, sel) { c.rect_a(cx(a) - 6.0, y - 11.0, cx(b) - cx(a) + 38.0, 22.0, col::SEL, 0.6); }
+        if let (true, Some((a, b))) = (here, sel) { c.bar_a(cx(a) - 6.0, y - 11.0, cx(b) - cx(a) + 38.0, 22.0, col::SEL, 0.6); }
         for (k, p) in ch.steps.iter().enumerate() {
-            if playing == Some((i, k)) { c.rect_a(cx(k) - 6.0, y - 11.0, 38.0, 22.0, col::CYAN, 0.28); }
+            if playing == Some((i, k)) { c.bar_a(cx(k) - 6.0, y - 11.0, 38.0, 22.0, col::CYAN, 0.28); }
             c.text(&bar_no(*p), cx(k) + 13.0, y, Face::B16, if here { col::TEXT } else { 0x8a8a8a }, Align::Center);
         }
         if ch.steps.len() < STEPS { c.text("+", cx(ch.steps.len()) + 13.0, y, Face::R14, if here { 0x8a8a8a } else { col::FAINT }, Align::Center); }
@@ -114,7 +114,7 @@ fn draw_chains(c: &mut Canvas, app: &App, zone: RhyZone, playing: Option<(usize,
         if let Some((a, b)) = ch.looped {
             let g = if here { col::LOOP } else { dim(col::LOOP, 0.5) };
             let (x0, x1) = (cx(a) - 10.0, cx(b) + 34.0);
-            c.rect(x0, y - 11.0, 2.0, 24.0, g); c.rect(x0, y + 12.0, x1 - x0 + 2.0, 2.0, g); c.rect(x1, y - 11.0, 2.0, 24.0, g);
+            c.bar(x0, y - 11.0, 2.0, 24.0, g); c.bar(x0, y + 12.0, x1 - x0 + 2.0, 2.0, g); c.bar(x1, y - 11.0, 2.0, 24.0, g);
         }
     }
 }
@@ -132,14 +132,14 @@ fn draw_bars(c: &mut Canvas, app: &App, zone: RhyZone, shown: usize, playing: Op
         let (chained, empty) = (used.contains(&p), v.notes.is_empty());
         c.text(&bar_no(p), x + 4.0, y + 11.0, Face::B12, if chained { colour } else if empty { 0x4a4a4a } else { 0xbdbdbd }, Align::Left);
         let bw = STRIP_W / beats as f32;
-        for b in 0..beats { c.rect(x + 4.0 + b as f32 * bw, y + 43.0, bw - 2.0, 1.0, if empty { 0x2a2a2a } else { 0x4a4a4a }); }
+        for b in 0..beats { c.bar(x + 4.0 + b as f32 * bw, y + 43.0, bw - 2.0, 1.0, if empty { 0x2a2a2a } else { 0x4a4a4a }); }
         let xs: Vec<f32> = v.notes.iter().map(|(k, n)| x + 4.0 + (time_of(*k + n.off) as f32).clamp(0.0, end) / end * STRIP_W).collect();
         for (i, hx) in xs.iter().enumerate() {
             // close hits (16th triplets) are thinner, a gap between them
             let w = xs.get(i + 1).map_or(5.0, |nx| (nx - hx - 2.0).clamp(2.0, 5.0));
-            c.rect_a(*hx, y + 23.0, w, 18.0, colour, if chained || p == shown { 1.0 } else { 0.55 });
+            c.bar_a(*hx, y + 23.0, w, 18.0, colour, if chained || p == shown { 1.0 } else { 0.55 });
         }
-        if let Some((_, t)) = playing.filter(|q| q.0 == p) { c.rect(x + 4.0 + t as f32 / end * STRIP_W, y + 20.0, 1.5, 25.0, col::CYAN); }
+        if let Some((_, t)) = playing.filter(|q| q.0 == p) { c.bar(x + 4.0 + t as f32 / end * STRIP_W, y + 20.0, 1.5, 25.0, col::CYAN); }
         if p == boxed { c.stroke_rect(x - 3.0, y, 140.0, 50.0, if zone == RhyZone::Bars { col::CYAN } else { col::BOX_DIM }); }
     }
 }

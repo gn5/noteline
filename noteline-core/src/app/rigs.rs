@@ -29,7 +29,7 @@ pub struct RigPage {
     pub own_at: Option<usize>,
     /// the setting it was on last (the left stick goes back to it)
     pub(super) own_row: usize,
-    pub own_phrase: Option<usize>,
+    pub own_phrase: Option<usize>, /** the one going round */ pub own_round: usize,
     /// messages and time when they last changed (a page moves while its instrument plays)
     seen: std::cell::Cell<(u32, f64)>,
 }
@@ -56,6 +56,7 @@ impl App {
     /// the EWI's own sound is made ready here).
     pub fn set_rigs(&mut self, rigs: [crate::rig::Rig; RIGS]) {
         self.shell.rigs = rigs.iter().map(crate::rig::RigIn::new).collect();
+        for (e, k) in self.shell.rigs.iter().zip(&crate::rig::KINDS) { e.wind.store(k.wind, std::sync::atomic::Ordering::Relaxed); }
         self.rigs = rigs;
         self.rigs_follow();
     }
@@ -319,7 +320,7 @@ impl App {
         let (n, at) = self.rig_page.seen.get();
         let at = if e.count() != n { now } else { at };
         self.rig_page.seen.set((e.count(), at));
-        now - at < 0.3 || e.round() || crate::sound::meter(&self.shell.meters, rig_ch(k)) > 1e-4
+        now - at < 0.3 || e.round() || crate::sound::meter(&self.shell.meters, rig_ch(k)) > 1e-4 && self.meters_move(now)
     }
 
     /// The MIXER's strips: the song's instruments (as on SOUNDS), the rigs set up (or plugged in), the master.

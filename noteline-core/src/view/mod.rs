@@ -13,6 +13,7 @@ mod pages;      // the tracks, files, SOUNDS (Audio Units), SETUP and MIXER page
 mod pattern;    // the pattern: columns, bars, overview, drum grid, CC curves, the cursor
 mod play;       // the PLAY line, its icons and the tempo
 mod popup;      // popups, the fx map, the controller menu and crosses
+mod touches;    // the pattern's drawn touches: the beats' triangles, the ray, the cursor's corners, the felt
 mod status;     // the status line, text helpers, the piano
 mod strip;      // the left strip: SEQ, views list, layout / settings / page maps
 mod viz;        // the SOUNDS page's drawings: envelopes, filters, waves, LFOs, effects
@@ -150,28 +151,27 @@ pub mod col {
     pub const FAINT: Color = 0x3d3d3d;
     pub const CYAN: Color = 0x35d0d0;
     pub const LOOP: Color = 0x5fbf7a;
+    /// The play locks' brackets: apart from the beats' green under them (they were `LOOP` too).
+    pub const PLAY_LOCK: Color = 0xcfe8ff;
     pub const MARK: Color = 0xe6d3a3;   // the sequence's marks: score ink
     pub const LEN: Color = 0xd98a3a;
     pub const VEL_ON: Color = 0xe6e6e6;
-    pub const VEL_MISS: Color = 0xc8443c;
-    pub const OCT: Color = 0x8f7fc4;
-    pub const NAME: Color = 0xd9cfb8;  // a note's name as heard (NOTES): a warm white, apart from the degrees' colours   // a step under the degree: read the degree first
+    pub const OCT: Color = 0x8f7fc4;   // a step under the degree: read the degree first
+    pub const NAME: Color = 0xd9cfb8;  // a note's name as heard (NOTES): a warm white, apart from the degrees' colours
+    /// The ring at the true time of a note off the grid.
     pub const LINK: Color = 0xcfcfcf;
-    pub const LINK_DIM: Color = 0x4a4a4a;
     pub const BOX_DIM: Color = 0x4a4a4a;
-    /// The beat dots, by brightness only: beat 1, beat 3, beats 2 and 4, 8ths, 16ths.
-    pub const BEAT1: Color = 0xf0f0f0;
-    pub const BEAT3: Color = 0xa6a6a6;
-    pub const BEAT2: Color = 0x686868;
-    pub const EIGHTH: Color = 0x383838;
-    pub const SIXTEENTH: Color = 0x242424;
+    /// The dot of the tick closest to such a note, when no beat is there.
+    pub const TICK: Color = 0x686868;
     pub const QUARTER: Color = 0xe8c547;
     /// Unlit velocity cells, and the rows of an empty step (faint; brighter near the cursor).
     pub const VEL_OFF: Color = 0x2a2a2a;
     pub const ROW: Color = 0x1a1a1a;
     /// Piano keys: calm, so the notes on them are what you see.
-    pub const KEY_WHITE: Color = 0x2e2e2e;
-    pub const KEY_BLACK: Color = 0x0e0e0e;
+    pub const KEY_WHITE: Color = 0xb4b2ac;
+    pub const KEY_BLACK: Color = 0x101010;
+    /// The ground of a light key whose note comes next.
+    pub const KEY_NEXT: Color = 0x141414;
     /// The rigs (the EWI brass, the SL88 a cool grey blue): none of the song's channels.
     pub const RIG: [Color; crate::rig::RIGS] = [0xd8b26e, 0x9fb4d6];
     /// One colour per MIDI channel (a column keeps its colour when it moves).
@@ -212,44 +212,48 @@ fn layout(v: &Voice, room: f32) -> (Vec<f32>, Vec<f32>) { let geo = Geo::of_voic
     for g in gaps.iter_mut() { ys.push(y); *g *= k; y += *g; }
     (ys, gaps)
 }
+/// The height row `r` has to write in: down to the next one, but where the rows over it are close together (many ticks, several
+/// bars) no more than they have, or a long row's note (merged rows, the last one before an empty bar) covered the one above it.
+fn row_room(v: &Voice, gaps: &[f32], r: usize, room: f32) -> f32 {
+    let above = r.checked_sub(1).map_or(f32::MAX, |r| gaps[r]);
+    gaps[r].min(above.max(Geo::of_voice_in(v, room).row_h()))
+}
 fn disp_y(v: &Voice, l: &(Vec<f32>, Vec<f32>), room: f32, t: impl AsTk) -> f32 { let geo = Geo::of_voice_in(v, room);
     let t = t.f16();
     if t >= geo.bar_len() { return geo.bottom(); }
     let mut i = 0; while i + 1 < v.rows.len() && time_of(v.rows[i + 1]) <= t + 1e-9 { i += 1; }
     l.0[i] + (((t - time_of(v.rows[i])) / time_of(v.row_end(i) - v.rows[i])) as f32).clamp(0.0, 1.0) * l.1[i]
 }
-/// Tick `i`'s dot on the timeline, by size and brightness: beat 1, the middle beat (an even bar of 4 or more), the
-/// other beats, a half beat (even ticks), the other ticks. Smaller where ticks are squeezed.
-fn dot_style(geo: Geo, i: usize) -> (f32, Color) {
-    let (t, beats) = (geo.ticks() as usize, (geo.one / 4.0).round() as usize);
-    let (d, cl) = if i.is_multiple_of(t) {
-        let b = i / t;
-        if b == 0 { (13.0, col::BEAT1) } else if beats >= 4 && beats % 2 == 0 && b == beats / 2 { (11.0, col::BEAT3) } else { (9.0, col::BEAT2) }
-    } else if t % 2 == 0 && i % t == t / 2 { (5.0, col::EIGHTH) } else { (3.5, col::SIXTEENTH) };
+/// How big beat `b` of the bar is marked: beat 1 the most, then the middle beat (an even bar of 4 or more), the others. Smaller
+/// where ticks are squeezed, never less than two thirds (beats are far enough apart).
+fn beat_size(geo: Geo, b: usize) -> f32 {
+    let beats = (geo.one / 4.0).round() as usize;
+    let d = if b == 0 { 13.0f32 } else if beats >= 4 && beats.is_multiple_of(2) && b == beats / 2 { 11.0 } else { 9.0 };
     let row = geo.sp() * geo.grid() as f32;
-    (if row < ROW { (d * row / ROW).max(d.min(3.0)) } else { d }, cl)
+    d * (row / ROW).clamp(0.65, 1.0)
 }
-/// The beats of the bar: their times and dots (`shift`: the dot of the tick that far on, for the seam view).
-fn tick_dots(geo: Geo, shift: f64) -> Vec<(f64, (f32, Color))> {
+/// The beats of the bar: their times and sizes (`shift`: the dot of the tick that far on, for the seam view).
+fn tick_dots(geo: Geo, shift: f64) -> Vec<(f64, f32)> {
     let (n, g) = (geo.n_ticks(), geo.grid());
     // the beats only (2026-11-22: the 8ths' and 16ths' small dots are gone; the rows show the ticks)
     let t = geo.ticks() as usize;
     let per = ((geo.one / g).round() as usize).max(1);                      // ticks in one bar: the dots start again each bar
     (0..n).map(|i| { let tt = i as f64 * g; let j = (((tt + shift) % geo.one) / g).round() as usize % per; (tt, j) })
-        .filter(|(_, j)| j % t.max(1) == 0).map(|(tt, j)| (tt, dot_style(geo, j))).collect()
+        .filter(|(_, j)| j % t.max(1) == 0).map(|(tt, j)| (tt, beat_size(geo, j / t.max(1)))).collect()
 }
 /// The beats' dots for what `pieces` show (on a screen of `geo`): each bar's own, in its own meter (2026-12-18), so a 5/4 bar
 /// under a 3/4 one starts its beats afresh where it starts.
-fn piece_dots(app: &App, geo: Geo, pieces: &[Piece]) -> Vec<(f64, (f32, Color))> {
+fn piece_dots(app: &App, geo: Geo, pieces: &[Piece]) -> Vec<(f64, f32)> {
     let mut out = vec![];
     for &(s, lo, hi, at) in pieces {
-        let one = Geo::slot(&app.song, s.unwrap_or(app.view_slot()));
+        let Some(s) = s else { continue };                     // past the end of the sequence: nothing there to count
+        let one = Geo::slot(&app.song, s);
         let g = Geo { one: one.one, ..geo };
         let (t, step) = (g.ticks() as usize, g.grid());
         for i in (0..one.n_ticks()).step_by(t.max(1)) {
             let k = key(i as f64 * step);
             if k < lo || k >= hi { continue; }
-            out.push((time_of(k - lo + at), dot_style(g, i)));
+            out.push((time_of(k - lo + at), beat_size(g, i / t.max(1))));
         }
     }
     out
@@ -373,21 +377,19 @@ fn at_in(pieces: &[Piece], t: f64) -> Option<(usize, f64)> {
 }
 
 /// A cell of the bars view or the overview stacking several bars: under the first, a faint line `w` wide where each next
-/// bar starts, its slot on a patch of background on the line, left of the dot line at `x`.
+/// bar starts, its slot at the line's left end, clear of the beats (minimal: the line alone).
 /// `w`: the line's width (the cell's notes); `clear`: from where on the cell's rows leave room (the fx labels' place in
 /// MONO, past the last column in HARM): the bar's marks go at the cell's right end when they fit there, never over a note.
 fn stack_marks(c: &mut Canvas, app: &App, x: f32, w: f32, clear: f32, pieces: &[Piece]) {
     if pieces.len() < 2 { return; }
-    let geo = Geo::screen(app);
+    let geo = Geo::span(app, pieces);
     let right = x + BAR_SP - 30.0;
     for &(s, _, _, at) in pieces.iter().skip(1) {
         let Some(s) = s else { break };
         let y = geo.time_y(at) - geo.row_h() / 2.0;
-        c.rect(x - 14.0, y, w + 14.0, 1.0, col::GUIDE);
-        let (text, f) = (slot_no(s), Face::B9);
-        let tw = c.measure(&text, f);
-        c.rect(x - 14.0, y - 6.0, tw + 5.0, 12.0, col::BG);
-        c.text(&text, x - 11.0, y, f, if s == app.view_slot() { col::TEXT } else { col::DIM }, Align::Left);
+        c.bar(x - 8.0, y, w + 8.0, 1.0, col::GUIDE);
+        if bare(app) { continue; }
+        c.text(&slot_no(s), x - 10.0, y, Face::B9, if s == app.view_slot() { col::TEXT } else { col::DIM }, Align::Right);
         let m = app.song.mark(s);
         let mw = mark_width(c, &m, true, f32::MAX);
         if mw > 0.0 && right - mw >= x + clear {
@@ -397,25 +399,41 @@ fn stack_marks(c: &mut Canvas, app: &App, x: f32, w: f32, clear: f32, pieces: &[
     }
 }
 
-/// Slot `s`'s pattern number left of the dot line at `y` (the seam's halves, bars stacked), bright for the cursor's; not
-/// where the SEQ list writes marks on a row there (they sit in the same place: the marks first).
+/// Slot `s`'s pattern number left of the dot line at `y` (the seam's halves, bars stacked), bright for the cursor's: between the
+/// left strip (its views and maps end at `VX0 - 24`) and the locks' brackets. Not in minimal, nor where the SEQ list writes
+/// marks on a row there (they sit in the same place: the marks first).
 fn pattern_label(c: &mut Canvas, app: &App, s: usize, y: f32, bright: bool) {
-    if strip::seq_marks_near(app, y) { return; }
-    c.text(&pat_no(app.song.seq[s]), VX0 - 38.0, y, Face::B11, if bright { col::TEXT } else { col::DIM }, Align::Left);
+    if bare(app) || strip::seq_marks_near(app, y) { return; }
+    c.text(&pat_no(app.song.seq[s]), VX0 - 10.0, y, Face::B9, if bright { col::TEXT } else { col::DIM }, Align::Right);
 }
+/// How much of its colour a column that doesn't play (muted, or another one is soloed) keeps.
+const SILENT: f32 = 0.4;
 
-/// A page drawn right of the left strip (not the pattern screen, not help).
 /// A channel's colour on the sound pages: the song's channels, the master white, a rig its own.
 fn ch_colour(ch: u8) -> Color { if ch == MASTER_CH { col::TEXT } else { crate::rig::rig_of(ch).map_or(col::TRACK[ch as usize % 16], |k| col::RIG[k]) } }
+/// A page drawn right of the left strip (not the pattern screen, not help).
 fn is_page(app: &App) -> bool { !app.help.open && matches!(app.focus, Focus::Tracks | Focus::Files | Focus::Sounds | Focus::Mixer | Focus::Setup | Focus::Capture | Focus::Rig(_)) }
+
+/// Minimal is on and this is the pattern screen: only the sequence and the pattern (not while the first
+/// launch's tour talks on the status line).
+fn bare(app: &App) -> bool { app.minimal && app.tour.is_none() && app.inner.is_none() && app.rhythm_shown().is_none() && !app.help.open && !is_page(app) }
+/// What is under the pattern: the PLAY line, the status line, the piano. Minimal: nothing, but the two lines while the cursor is in
+/// the PLAY fields.
+fn draw_foot(c: &mut Canvas, app: &App, now: f64) {
+    let bare = bare(app);
+    if bare && !(app.focus == Focus::Sequence && app.seq_field.is_some()) { return; }
+    draw_play_block(c, app);
+    status_line(c, app, app.player.now_playing(now).filter(|e| e.pre).map(|e| e.pre_left), Some(now));
+    if !bare { draw_piano(c, app, now); }
+}
 
 pub fn draw(c: &mut Canvas, app: &App, now: f64) {
     c.pop_at = None;
     draw_page(c, app, now);
     let rhy = app.rhythm_shown();
     if !app.help.open {
-        if rhy.is_none() { draw_views_list(c, app); draw_layout_map(c, app); }
-        draw_util_map(c, app); draw_map(c, app);
+        if rhy.is_none() && !bare(app) { draw_views_list(c, app); draw_layout_map(c, app); }
+        if !bare(app) { draw_util_map(c, app); draw_map(c, app); }
     }
     let outer = app;
     let app = rhy.unwrap_or(app);                            // (the page's own app has the cursor, the keys, the pad)
@@ -426,6 +444,7 @@ pub fn draw(c: &mut Canvas, app: &App, now: f64) {
     }
     if let (Some(cur), Some(at)) = (fx_map_shown(app), c.pop_at) { draw_fx_map(c, app, cur, at); }
     if let (Some(cur), Some(at), Focus::Sequence) = (app.marks_map, c.pop_at, app.focus) { draw_marks_map(c, app, cur, at.2); }
+    if app.focus == Focus::Sequence && app.seq_field == Some(crate::app::Field::Signs) && !app.help.open { draw_signs_legend(c); }
     if outer.sess.open { sessions::draw_sessions(c, outer); }
     if app.pad.menu_open() { draw_pad_menu(c, app); }
     if app.pad.cross_open() { draw_pad_cross(c, app); }
@@ -451,9 +470,8 @@ fn draw_page(c: &mut Canvas, app: &App, now: f64) { let geo = Geo::screen(app);
         return;
     }
     draw_sequence(c, app, np.map(|e| e.slot));
-    let sd = app.song.step_dur();
     // the playhead in slot `s`, gliding between 16ths, if it is playing there
-    let glide = |s: usize| np.filter(|e| e.slot == s).map(|e| e.at(now, sd));
+    let glide = |s: usize| np.filter(|e| e.slot == s).map(|e| e.x);
     match app.layout {
         Layout::Columns => {}
         Layout::Bars => {
@@ -465,13 +483,13 @@ fn draw_page(c: &mut Canvas, app: &App, now: f64) { let geo = Geo::screen(app);
                 if s >= app.song.seq.len() { break; }
                 let pieces = stack_pieces(app, s, m);
                 let sv = pieces_voice(app, vi, &pieces, m);
+                let geo = Geo::span(app, &pieces);
                 let ys = layout(&sv.0, geo.room).0;
                 // the playhead, if it is in one of the cell's bars
                 let ps = np.and_then(|e| time_in(app, &pieces, e.slot, e.step as f64)).map(|t| t.round() as usize);
                 let pf = pieces.iter().filter_map(|p| p.0).find_map(|q| glide(q).and_then(|t| time_in(app, &pieces, q, t)));
                 stack_marks(c, app, bar_x(k), BAR_SP - 30.0, FX_X, &pieces);
                 draw_voice(c, app, vi, bar_x(k), sv.clone(), Some(s), ps, pf, now);
-                if !app.song.audible(vi) { c.rect_a(bar_x(k) - 22.0, geo.top() - 14.0, BAR_SP, geo.bar_px() + 28.0, col::BG, 0.6); }
                 // scale / key changes, written on the bar's timeline where they happen
                 for q in pieces.iter().filter_map(|p| p.0) {
                     for (r, text) in tonality_changes(app, vi, q) {
@@ -487,14 +505,12 @@ fn draw_page(c: &mut Canvas, app: &App, now: f64) { let geo = Geo::screen(app);
     let score_at = np.and_then(|e| glide(e.slot).map(|t| (e.slot, t)));
     if app.layout != Layout::Columns {
         if app.score { score::draw_score(c, app, now, score_at); }
-        draw_play_block(c, app);
-        status_line(c, app, np.filter(|e| e.pre).map(|e| e.pre_left), Some(now));
-        draw_piano(c, app, now);
+        draw_foot(c, app, now);
         return;
     }
     // seam view: a faint line where one pattern ends and the next starts, the pattern numbers by each half
     if let Some((top, bottom)) = seam(app) {
-        c.rect(VX0 - 24.0, geo.time_y(geo.split()) - geo.row_h() / 2.0, RIGHT - VX0 + 24.0, 1.0, col::GUIDE);
+        c.bar(VX0 - 24.0, geo.time_y(geo.split()) - geo.row_h() / 2.0, RIGHT - VX0 + 24.0, 1.0, col::GUIDE);
         for (slot, t) in [(top, 0.0), (bottom, geo.split())] {
             if t >= geo.bar_len() - EPS { continue; }                // one tick a bar: no bottom part
             if let Some(s) = slot { pattern_label(c, app, s, geo.time_y(t), false); }
@@ -516,17 +532,13 @@ fn draw_page(c: &mut Canvas, app: &App, now: f64) { let geo = Geo::screen(app);
     // the playhead's step on screen (in the seam view it may be in either half, or not shown)
     let ps = np.and_then(|e| shown_t(app, e.slot, e.step as f64)).map(|t| t.round() as usize);
     // the playhead glides: where it is between this 16th and the next
-    let pf = np.and_then(|e| shown_t(app, e.slot, e.at(now, sd)));
-    for vi in visible(app) {
-        draw_voice(c, app, vi, col_x(app, vi), shown(app, vi), None, ps, pf, now);
-        let (x0, y0, w, h) = (col_x(app, vi) - 22.0, geo.top() - 14.0, VX_SP, geo.bar_px() + 28.0);
-        // a column that doesn't play (muted, or another one is soloed) is dimmed; the columns you are not
-        // editing dim only their dots and bars (draw_voice), so their numbers and fx stay easy to read
-        if !app.song.audible(vi) { c.rect_a(x0, y0, w, h, col::BG, 0.6); }
+    let pf = np.and_then(|e| shown_t(app, e.slot, e.x));
+    let cols: Vec<_> = visible(app).into_iter().map(|vi| (vi, shown(app, vi))).collect();
+    touches::constellations(c, app, &cols, now);
+    for (vi, sv) in cols {
+        draw_voice(c, app, vi, col_x(app, vi), sv, None, ps, pf, now);
     }
     draw_cursor(c, app, col_x(app, app.cur_v), shown(app, app.cur_v), now);
     if app.score { score::draw_score(c, app, now, score_at); }
-    draw_play_block(c, app);
-    status_line(c, app, np.filter(|e| e.pre).map(|e| e.pre_left), Some(now));
-    draw_piano(c, app, now);
+    draw_foot(c, app, now);
 }

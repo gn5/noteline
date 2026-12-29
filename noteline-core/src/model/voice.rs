@@ -72,6 +72,23 @@ pub(super) fn merge_spans(mut s: Vec<(Tk, Tk)>) -> Vec<(Tk, Tk)> {
     merged
 }
 impl Voice {
+    /// Read from a damaged file: only what lies in [`from`, end), every note and point on a row (it would play and not be seen).
+    pub(super) fn whole(&mut self, from: Tk) {
+        let end = self.end;
+        self.notes.retain(|k, _| *k >= from && *k < end);
+        self.points.retain(|k, _| *k >= from && *k < end);
+        if self.notes.keys().chain(self.points.keys()).any(|k| self.rows.binary_search(k).is_err()) {
+            self.rows.extend(self.notes.keys().chain(self.points.keys()));
+            self.rows.sort();
+            self.rows.dedup();
+        }
+    }
+    /// The links inside the bar, each once.
+    pub(super) fn whole_links(&mut self) {
+        for l in &mut self.links { *l = (l.0.max(0), l.1.min(self.end)); }
+        self.links.retain(|l| l.1 > l.0);
+        self.links = merge_spans(std::mem::take(&mut self.links));
+    }
     /// The root in force at time `k`: `base` (the track's), changed by the last key fx up to `k`.
     pub fn root_at(&self, k: Tk, base: i32) -> i32 {
         self.notes.range(..=k).rev().find_map(|(_, n)| n.tonality_fx().0).unwrap_or(base)
@@ -162,7 +179,8 @@ impl Voice {
         self.rows = rows;
         self.splits.clear();
         let end = self.end;
-        self.links = self.links.iter().map(|(a, b)| (round_to(*a, grid).min(end), round_to(*b, grid).min(end))).filter(|(a, b)| b > a).collect();
+        let round = |l: &[(Tk, Tk)], end: Tk| merge_spans(l.iter().map(|(a, b)| (round_to(*a, grid).min(end), round_to(*b, grid).min(end))).filter(|(a, b)| b > a).collect());
+        self.links = round(&self.links, end);
         if let Some(h) = self.hidden.as_mut() {
             let first = h.rows.first().copied().unwrap_or(self.end).min(self.end);
             let start = ceil_to(first, grid);
@@ -180,7 +198,7 @@ impl Voice {
             h.splits.clear();
             h.grid = grid;
             let end = h.end;
-            h.links = h.links.iter().map(|(a, b)| (round_to(*a, grid).min(end), round_to(*b, grid).min(end))).filter(|(a, b)| b > a).collect();
+            h.links = round(&h.links, end);
         }
     }
     pub fn from_steps(notes: &[(usize, Note)]) -> Voice {

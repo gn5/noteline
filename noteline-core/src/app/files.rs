@@ -24,6 +24,10 @@ pub struct Files {
     pub confirm: Option<usize>,
     /// X held on a song: the name being edited and the character under the cursor.
     pub rename: Option<(Vec<char>, usize)>,
+    /// What was read of the songs listed so far (`library::list`).
+    known: library::Infos,
+    /// The rest of a big folder, being read while its list shows.
+    reading: Option<library::Reading>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,15 +38,24 @@ impl Files {
     pub(super) fn new(song: &Song) -> Files {
         let root = library::default_root();
         Files { dir: root.clone(), root, sort: Sort::Recent, entries: vec![], cur: 0, act: 0, file: None, saved: Some(song.clone()), dirty: false,
-            msg: String::new(), confirm: None, rename: None }
+            msg: String::new(), confirm: None, rename: None, known: Default::default(), reading: None }
     }
     /// The song's name: its file's, or "untitled".
     pub fn name(&self) -> String {
         self.file.as_ref().and_then(|p| p.file_stem()).map_or("untitled".into(), |s| s.to_string_lossy().to_string())
     }
     pub fn refresh(&mut self) {
-        self.entries = library::list(&self.dir, &self.root, self.sort);
+        self.read_on();                                      // (what came in since: not read twice)
+        self.entries = library::list(&self.dir, &self.root, self.sort, &mut self.known);
+        self.reading = library::Reading::start(&self.entries);
         self.cur = self.cur.min(FILE_ACTIONS.len() + self.entries.len() - 1);
+    }
+    /// The songs of a big folder read since the last time go on the list: whether any did (every frame, `App::pad_tick`).
+    pub fn read_on(&mut self) -> bool {
+        let Some(r) = &self.reading else { return false };
+        let (any, more) = r.take(&mut self.entries, &mut self.known);
+        if !more { self.reading = None; }
+        any
     }
     pub fn entry(&self) -> Option<&Entry> { self.cur.checked_sub(FILE_ACTIONS.len()).and_then(|i| self.entries.get(i)) }
     pub(super) fn select_path(&mut self, p: &Path) {
@@ -65,6 +78,11 @@ impl App {
 
     /// Save the song: to its file, or (`new`, or never saved) under the next free name in the folder shown.
     pub fn file_save(&mut self, new: bool) {
+        self.save_song(new);
+        // from another page (Cmd+S): the status line says how it went
+        if self.focus != Focus::Files { self.ms_msg = Some((self.last_key_at, self.files.msg.clone())); }
+    }
+    fn save_song(&mut self, new: bool) {
         let f = &mut self.files;
         // autosaves and the trash are the app's own folders: work saved from there goes to the library itself
         let own = |d: &Path| library::is_kept_folder(d, &f.root);

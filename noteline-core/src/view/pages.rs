@@ -49,7 +49,7 @@ pub(super) fn fx_row(c: &mut Canvas, app: &App, ch: u8, s: usize, y: f32, here: 
     let p = app.chain(ch).and_then(|c| c.get(s));
     let nm = p.map_or(String::new(), |p| p.name.strip_prefix("Valhalla").unwrap_or(&p.name).to_uppercase());
     let nm = clip_text(c, &nm, Face::B12, 130.0);
-    c.rect(40.0, y - 1.0, 6.0, 2.0, colour);
+    c.bar(40.0, y - 1.0, 6.0, 2.0, colour);
     c.text(&nm, 52.0, y, Face::B12, if here { col::TEXT } else { col::DIM }, Align::Left);
     switch(c, 196.0, y, p.is_some_and(|p| !p.bypass), colour);
     if here { c.stroke_rect(46.0, y - 10.0, 160.0, 20.0, box_col); if app.snd.param.is_none() { c.pop_at = Some((46.0, 206.0, y)); } }
@@ -117,12 +117,12 @@ pub(super) fn draw_au(c: &mut Canvas, app: &App, ch: u8) {
             let lw = c.text(&l, x, y, Face::R12, col::DIM, Align::Left);
             if locked { super::aufx::lock_icon(c, x + lw + 5.0, y, col::LOCK); }
             if let Some(f) = frac {
-                c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-                c.rect(x, y + 10.5, vw * f, 2.0, colour);
+                c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+                c.bar(x, y + 10.5, vw * f, 2.0, colour);
             }
             if on {
                 c.pop_at = Some((x - 6.0, x + vw + 6.0, y));
-                if app.is_held(Act::Edit) { c.rect_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
+                if app.is_held(Act::Edit) { c.bar_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
                 c.stroke_rect(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN);
             }
         }
@@ -219,8 +219,8 @@ pub(super) fn draw_setup(c: &mut Canvas, app: &App) {
         ry += 6.0;
         c.text("CPU", rx, ry, Face::R12, col::DIM, Align::Left);
         let (bx, bw) = (rx + 50.0, 300.0);
-        c.rect(bx, ry - 1.0, bw, 2.0, col::BOX_DIM);
-        c.rect(bx, ry - 3.0, (bw * v).max(2.0), 6.0, if v > 0.7 { col::MUTE } else { col::CYAN });
+        c.bar(bx, ry - 1.0, bw, 2.0, col::BOX_DIM);
+        c.bar(bx, ry - 3.0, (bw * v).max(2.0), 6.0, if v > 0.7 { col::MUTE } else { col::CYAN });
         c.text(&format!("{:.0} %", v * 100.0), bx + bw + 12.0, ry, Face::B13, col::TEXT, Align::Left);
         ry += 24.0;
     }
@@ -256,7 +256,7 @@ pub(super) fn draw_files(c: &mut Canvas, app: &App) {
     let hy = 116.0;
     c.text(if f.sort == Sort::Recent { "NAME · newest first (S: A–Z)" } else { "NAME · A–Z (S: newest first)" }, xn, hy, Face::R12, col::DIM, Align::Left);
     for (h, x) in [("SAVED", xm), ("BPM", xb), ("SLOTS", xs), ("PATS", xp), ("COLS", xc)] { c.text(h, x, hy, Face::R12, col::DIM, Align::Left); }
-    c.rect(40.0, hy + 12.0, right(c) - 40.0, 1.0, col::GUIDE);
+    c.bar(40.0, hy + 12.0, right(c) - 40.0, 1.0, col::GUIDE);
     let y0 = hy + 34.0;
     let fit = ((580.0 - y0) / row_h) as usize;
     let sel = f.cur.checked_sub(FILE_ACTIONS.len());
@@ -271,7 +271,7 @@ pub(super) fn draw_files(c: &mut Canvas, app: &App) {
         let (name, colr) = match e.kind {
             EntryKind::Up => ("..  (up)".to_string(), col::DIM),
             EntryKind::Folder => (format!("{}/", e.name), col::QUARTER),
-            EntryKind::Song => (e.name.clone(), if e.info.is_some() { col::TEXT } else { col::FAINT }),
+            EntryKind::Song => (e.name.clone(), if e.info.is_some() || !e.read { col::TEXT } else { col::FAINT }),
         };
         match (&f.rename, on) {
             (Some((chars, pos)), true) => {
@@ -279,7 +279,7 @@ pub(super) fn draw_files(c: &mut Canvas, app: &App) {
                 let cw = c.measure("M", Face::B13);
                 for (k, ch) in chars.iter().enumerate() {
                     let cx = xn + k as f32 * cw;
-                    if k == *pos { c.rect_a(cx - 1.0, y - 10.0, cw + 2.0, 20.0, col::CYAN, 0.3); }
+                    if k == *pos { c.bar_a(cx - 1.0, y - 10.0, cw + 2.0, 20.0, col::CYAN, 0.3); }
                     c.text(&ch.to_string(), cx, y, Face::B13, col::TEXT, Align::Left);
                 }
                 c.stroke_rect(xn - 6.0, y - 11.0, chars.len() as f32 * cw + 12.0, 22.0, col::CYAN);
@@ -296,6 +296,7 @@ pub(super) fn draw_files(c: &mut Canvas, app: &App) {
                 Some(s) => for (v, x) in [(format!("{:.0}", s.bpm), xb), (s.slots.to_string(), xs), (s.patterns.to_string(), xp), (s.columns.to_string(), xc)] {
                     c.text(&v, x, y, Face::R13, col::DIM, Align::Left);
                 },
+                None if !e.read => {}                        // (coming in: `library::Reading`)
                 None => { c.text("not a song", xb, y, Face::R13, col::FAINT, Align::Left); }
             }
         }
@@ -327,11 +328,11 @@ pub(super) fn draw_tracks(c: &mut Canvas, app: &App) {
         c.text(&(li + 1).to_string(), 40.0, y, Face::B13, if li == app.view.min(nv - 1) { col::TEXT } else { col::DIM }, Align::Left);
         for (k, &vi) in views[li].iter().enumerate() {
             let x = slot_x(k);
-            c.rect(x - 8.0, y - 7.0, 3.0, 14.0, track_color(app, vi));
+            c.bar(x - 8.0, y - 7.0, 3.0, 14.0, track_color(app, vi));
             let w = c.text(&(vi + 1).to_string(), x, y, Face::B13, col::TEXT, Align::Left);
             if here(k) {
                 c.pop_at = Some((x - 12.0, x + w + 5.0, y));
-                if app.is_held(Act::Edit) || app.is_held(Act::MoveCol) { c.rect_a(x - 12.0, y - 10.0, w + 17.0, 20.0, col::CYAN, 0.15); }
+                if app.is_held(Act::Edit) || app.is_held(Act::MoveCol) { c.bar_a(x - 12.0, y - 10.0, w + 17.0, 20.0, col::CYAN, 0.15); }
                 c.stroke_rect(x - 12.0, y - 11.0, w + 17.0, 22.0, col::CYAN);
             }
         }
@@ -357,7 +358,7 @@ pub(super) fn draw_tracks(c: &mut Canvas, app: &App) {
     for i in app.trk.first..(app.trk.first + rows).min(n) {
         let t = &app.song.tracks[i];
         let y = y_row(i);
-        c.rect(24.0, y - 8.0, 4.0, 16.0, track_color(app, i));
+        c.bar(24.0, y - 8.0, 4.0, 16.0, track_color(app, i));
         c.text(&(i + 1).to_string(), 40.0, y, Face::B13, if i == app.trk.cur && on_tracks { col::TEXT } else { col::DIM }, Align::Left);
         let dash = || "—".to_string();
         let (notes, cc) = (!t.points(), t.cc());
@@ -376,7 +377,7 @@ pub(super) fn draw_tracks(c: &mut Canvas, app: &App) {
                 let cw = c.measure("M", Face::B13);
                 for (k, ch) in chars.iter().enumerate() {
                     let cx = x + k as f32 * cw;
-                    if k == *pos { c.rect_a(cx - 1.0, y - 10.0, cw + 2.0, 20.0, col::CYAN, 0.3); }
+                    if k == *pos { c.bar_a(cx - 1.0, y - 10.0, cw + 2.0, 20.0, col::CYAN, 0.3); }
                     c.text(&ch.to_string(), cx, y, Face::B13, col::TEXT, Align::Left);
                 }
                 c.stroke_rect(x - 4.0, y - 11.0, chars.len() as f32 * cw + 9.0, 22.0, col::CYAN);
@@ -389,7 +390,7 @@ pub(super) fn draw_tracks(c: &mut Canvas, app: &App) {
             let w = ix + c.text(&v, *x + ix, y, Face::B13, colr, Align::Left);
             if i == app.trk.cur && app.trk.field == *f && on_tracks {
                 c.pop_at = Some((x - 4.0, x + w + 5.0, y));
-                if app.is_held(Act::Edit) || app.is_held(Act::MoveCol) { c.rect_a(x - 4.0, y - 10.0, w + 8.0, 20.0, col::CYAN, 0.15); }
+                if app.is_held(Act::Edit) || app.is_held(Act::MoveCol) { c.bar_a(x - 4.0, y - 10.0, w + 8.0, 20.0, col::CYAN, 0.15); }
                 c.stroke_rect(x - 4.0, y - 11.0, w + 9.0, 22.0, col::CYAN);
             }
         }
@@ -427,7 +428,7 @@ pub(super) fn draw_sounds(c: &mut Canvas, app: &App) {
         let box_col = if on_list { col::CYAN } else { col::BOX_DIM };
         match plug {
             None => {
-                if !master { c.rect(24.0, y - 8.0, 4.0, 16.0, colour); }
+                if !master { c.bar(24.0, y - 8.0, 4.0, 16.0, colour); }
                 let shown = if name == crate::sound::AU { inst_name(app, ch) } else { name.to_uppercase() };
                 let w = c.text(&shown, 40.0, y, Face::B13, if here || (*i == cur && app.snd.plug.is_some()) { col::TEXT } else { col::DIM }, Align::Left);
                 if !master { c.text(&format!("ch {}", ch + 1), 196.0, y, Face::R12, col::DIM, Align::Right); }
@@ -472,7 +473,7 @@ pub(super) fn draw_sounds(c: &mut Canvas, app: &App) {
             let vc = if i == 2 && pat { col::CYAN } else if set { col::TEXT } else { col::DIM };
             c.text(&v, x + w, 36.0, Face::B13, vc, Align::Right);
             if app.snd.test_at == Some(i) {
-                if app.is_held(Act::Edit) { c.rect_a(x - 6.0, 25.0, w + 12.0, 25.0, col::CYAN, 0.15); }
+                if app.is_held(Act::Edit) { c.bar_a(x - 6.0, 25.0, w + 12.0, 25.0, col::CYAN, 0.15); }
                 c.stroke_rect(x - 6.0, 25.0, w + 12.0, 25.0, col::CYAN);
             }
             x += w + 36.0;
@@ -574,7 +575,7 @@ pub(super) fn draw_sounds(c: &mut Canvas, app: &App) {
         let ph = ph0 + if was.is_some() { 20.0 } else { 0.0 };
         let px = if k + 2 < cols { x + cw - 6.0 } else { (x - 2.0 * cw + 18.0).max(x0 - 6.0) };
         let py = (gy - 14.0).min(crate::sound::SND_BOTTOM - ph);
-        c.rect(px, py, pw, ph, col::BG);
+        c.bar(px, py, pw, ph, col::BG);
         c.stroke_rect(px, py, pw, ph, col::BOX_DIM);
         c.text(crate::sound::LIVE_GROUPS[kind], px + 12.0, py + 14.0, Face::B12, gc, Align::Left);
         if let Some(was) = was {
@@ -594,7 +595,7 @@ pub(super) fn draw_sounds(c: &mut Canvas, app: &App) {
         let ph = 28.0 + 8.0 * 24.0;
         let px = if k + 3 < cols { x + cw - 6.0 } else { (x - 3.0 * cw + 18.0).max(x0 - 6.0) };
         let py = (gy - 14.0).min(crate::sound::SND_BOTTOM - ph);
-        c.rect(px, py, pw, ph, col::BG);
+        c.bar(px, py, pw, ph, col::BG);
         c.stroke_rect(px, py, pw, ph, col::BOX_DIM);
         c.text(p.group, px + 12.0, py + 14.0, Face::B12, gc, Align::Left);
         c.text(&format!("{}  {}", p.label, p.show(crate::sound::value(&app.song, ch, name, p))), px + pw - 12.0, py + 14.0, Face::B12, col::TEXT, Align::Right);
@@ -625,7 +626,7 @@ pub(super) fn ms_num(c: &mut Canvas, app: &App, vi: usize, x: f32, y: f32, f: Fa
     let w = c.measure(&s, f);
     let x0 = match a { Align::Left => x, Align::Center => x - w / 2.0, _ => x - w };
     let h = if f == Face::B9 { 10.0 } else { 14.0 };
-    c.rect(x0 - 2.0, y - h / 2.0, w + 4.0, h, bg);
+    c.bar(x0 - 2.0, y - h / 2.0, w + 4.0, h, bg);
     c.text(&s, x, y, f, col::BG, a)
 }
 
@@ -638,7 +639,7 @@ pub(super) fn switch(c: &mut Canvas, xr: f32, y: f32, on: bool, on_col: Color) -
 
 /// A small mute / solo mark: the letter in a box, filled with `on_col` when set.
 pub(super) fn flag(c: &mut Canvas, x: f32, y: f32, letter: &str, on_col: Color) {
-    c.rect(x, y - 7.0, 13.0, 14.0, on_col);
+    c.bar(x, y - 7.0, 13.0, 14.0, on_col);
     c.text(letter, x + 6.5, y, Face::B11, col::BG, Align::Center);
 }
 
@@ -667,7 +668,7 @@ pub(super) fn draw_mixer(c: &mut Canvas, app: &App) {
         let (muted, soloed) = (!master && app.strip_muted(ch), !master && ch_soloed(&app.song, ch));
         let rig = crate::rig::rig_of(ch).map(|k| &app.rigs[k]);
         let silent = if let Some(r) = rig { muted || !r.on } else { !master && !(0..app.song.tracks.len()).any(|i| app.song.tracks[i].ch == ch && app.song.audible(i)) };
-        if !master { c.rect(x, 72.0, 4.0, 16.0, colour); }
+        if !master { c.bar(x, 72.0, 4.0, 16.0, colour); }
         let label = if name == crate::sound::AU || rig.is_some() { inst_name(app, ch).chars().take(10).collect() } else { name.to_uppercase() };
         c.text(&label, x + 12.0, 80.0, Face::B13, if j == cur { col::TEXT } else { col::DIM }, Align::Left);
         if let Some(r) = rig { c.text(if r.on { "live" } else { "off" }, x + 12.0, 102.0, Face::R12, col::DIM, Align::Left); }
@@ -676,24 +677,24 @@ pub(super) fn draw_mixer(c: &mut Canvas, app: &App) {
         if soloed { c.text("S", x + SW - 22.0, 102.0, Face::B12, col::SOLO, Align::Left); }
         // the meter: the peak, in dB from -48 to +6, 0 dB marked; the volume as a mark beside it
         let mx = x + 12.0;
-        c.rect(mx, m_top, 10.0, m_h, col::GUIDE);
+        c.bar(mx, m_top, 10.0, m_h, col::GUIDE);
         for db in [-36.0f32, -24.0, -12.0, 0.0] {
             let y = db_y(db);
-            c.rect(mx - 4.0, y, 3.0, 1.0, col::BOX_DIM);
+            c.bar(mx - 4.0, y, 3.0, 1.0, col::BOX_DIM);
             if j == first { c.text(&format!("{}", db as i32), mx - 6.0, y, Face::B9, col::BOX_DIM, Align::Right); }
         }
         let peak = meter(&app.shell.meters, ch);
         let db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
         if db > -48.0 {
             let y = db_y(db);
-            c.rect(mx, y, 10.0, m_top + m_h - y, if silent { col::BOX_DIM } else { colour });
-            if db > 0.0 { c.rect(mx, db_y(6.0), 10.0, db_y(0.0) - db_y(6.0), col::MUTE); }   // over 0 dB: red
+            c.bar(mx, y, 10.0, m_top + m_h - y, if silent { col::BOX_DIM } else { colour });
+            if db > 0.0 { c.bar(mx, db_y(6.0), 10.0, db_y(0.0) - db_y(6.0), col::MUTE); }   // over 0 dB: red
         }
         let pw = c.text("peak", mx, m_top + m_h + 18.0, Face::R12, col::BOX_DIM, Align::Left);
         c.text(&if db > -48.0 { format!("{:.0} dB", db) } else { "–".into() }, mx + pw + 6.0, m_top + m_h + 18.0, Face::R12, col::DIM, Align::Left);
         if let Some(p) = params.iter().find(|p| p.key == "volume") {
             let y = db_y(app.strip_value(ch, name, p));
-            c.rect(mx + 14.0, y - 1.0, 16.0, 2.0, col::TEXT);
+            c.bar(mx + 14.0, y - 1.0, 16.0, 2.0, col::TEXT);
         }
         // the rows
         let vw = SW - 30.0;
@@ -714,10 +715,10 @@ pub(super) fn draw_mixer(c: &mut Canvas, app: &App) {
                     let lw = c.text(label, rx, y, Face::R12, col::DIM, Align::Left);
                     if let Some((_, n)) = app.cc_driving(ch, p.key) { c.text(&n.to_string(), rx + lw + 6.0, y, Face::B9, col::FX, Align::Left); }   // a CC column moves it
                     c.text(&p.show(v), rx + vw, y, Face::B13, if changed { col::TEXT } else { col::DIM }, Align::Right);
-                    c.rect(rx, y + 11.0, vw, 1.0, col::GUIDE);
+                    c.bar(rx, y + 11.0, vw, 1.0, col::GUIDE);
                     let into = !rig.is_some_and(|r| p.key == "reverb" && !r.main);       // (past the main reverb: what it would send, grey)
-                    c.rect(rx, y + 10.5, vw * p.place(v), 2.0, if into { colour } else { col::BOX_DIM });
-                    c.rect(rx + vw * p.place(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
+                    c.bar(rx, y + 10.5, vw * p.place(v), 2.0, if into { colour } else { col::BOX_DIM });
+                    c.bar(rx + vw * p.place(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
                 }
                 MixRow::Mute | MixRow::Solo => {
                     let (label, on, oc) = if *row == MixRow::Mute { ("MUTE", muted, col::MUTE) } else { ("SOLO", soloed, col::SOLO) };
@@ -726,7 +727,7 @@ pub(super) fn draw_mixer(c: &mut Canvas, app: &App) {
                 }
             }
             if j == cur && r == app.mix.row.min(rows.len() - 1) {
-                if app.is_held(Act::Edit) { c.rect_a(rx - 6.0, y - 12.0, vw + 12.0, 28.0, col::CYAN, 0.15); }
+                if app.is_held(Act::Edit) { c.bar_a(rx - 6.0, y - 12.0, vw + 12.0, 28.0, col::CYAN, 0.15); }
                 c.stroke_rect(rx - 6.0, y - 12.0, vw + 12.0, 28.0, col::CYAN);
             }
         }
@@ -789,21 +790,21 @@ fn setting_row(c: &mut Canvas, app: &App, rc: &RowCtx, x: f32, y: f32, vw: f32, 
         if matches!(p.fmt, crate::sound::Fmt::Pick(_)) { pick_icon(c, &shown, x + vw - sw - 24.0, y, vc); }
         // where the value sits in its range, and a tick at the default
         let frac = |v: f32| p.place(v);
-        c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-        c.rect(x, y + 10.5, vw * frac(v), 2.0, rc.colour);
-        c.rect(x + vw * frac(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
+        c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+        c.bar(x, y + 10.5, vw * frac(v), 2.0, rc.colour);
+        c.bar(x + vw * frac(p.default) - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM);
         // where the modulation takes it now
         let live: Vec<f32> = hits.iter().filter_map(|h| h.m).collect();
         if let (false, Some(h)) = (live.is_empty(), hits.first()) {
             let to = crate::sound::modulated(p, v, live.iter().sum(), h.t.swing);
             let (xa, xb) = (x + vw * frac(v), x + vw * frac(to));
-            c.rect_a(xa.min(xb), y + 9.5, (xb - xa).abs(), 4.0, col::TEXT, 0.25);
-            c.rect(xb - 1.0, y + 6.0, 2.0, 11.0, col::TEXT);
+            c.bar_a(xa.min(xb), y + 9.5, (xb - xa).abs(), 4.0, col::TEXT, 0.25);
+            c.bar(xb - 1.0, y + 6.0, 2.0, 11.0, col::TEXT);
         }
     }
     if here && app.snd.param == Some(pi) && app.snd.test_at.is_none() {
         c.pop_at = Some((x - 6.0, x + vw + 6.0, y));
-        if app.is_held(Act::Edit) { c.rect_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
+        if app.is_held(Act::Edit) { c.bar_a(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN, 0.15); }
         c.stroke_rect(x - 6.0, y - 11.0, vw + 12.0, 25.0, col::CYAN);
     }
 }
@@ -837,12 +838,12 @@ fn draw_target(c: &mut Canvas, app: &App, rc: &RowCtx, src: usize, x: f32, gy: f
         };
         c.text(if matches!(t.swing, crate::sound::Swing::Share) { "PEDAL" } else { "NOW" }, x, y, Face::R12, rc.colour, Align::Left);
         c.text(&shown, x + vw, y, Face::B13, if all.is_empty() { col::DIM } else { col::TEXT }, Align::Right);
-        c.rect(x, y + 11.0, vw, 1.0, col::GUIDE);
-        if centred { c.rect(x + vw * 0.5 - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM); }
+        c.bar(x, y + 11.0, vw, 1.0, col::GUIDE);
+        if centred { c.bar(x + vw * 0.5 - 0.5, y + 8.0, 1.0, 6.0, col::BOX_DIM); }
         if !all.is_empty() {
             let (xa, xb) = (x + if centred { vw * 0.5 } else { 0.0 }, x + vw * f);
-            c.rect_a(xa.min(xb), y + 9.5, (xb - xa).abs(), 4.0, rc.colour, 0.8);
-            c.rect(xb - 1.0, y + 6.0, 2.0, 11.0, col::TEXT);
+            c.bar_a(xa.min(xb), y + 9.5, (xb - xa).abs(), 4.0, rc.colour, 0.8);
+            c.bar(xb - 1.0, y + 6.0, 2.0, 11.0, col::TEXT);
         }
         r = 1;
     }

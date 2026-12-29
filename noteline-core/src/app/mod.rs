@@ -18,6 +18,7 @@ mod pages;       // the tracks, SOUNDS (Audio Units too), SETUP and MIXER pages
 mod plugs;       // Audio Unit effects on the SOUNDS page: list rows, their own pages
 pub use plugs::PLUG_ROWS;
 mod pattern;     // editing notes, CC points, fx, chord groups, auditions, mute / solo
+pub use pattern::{CursorAt, CursorNote};
 mod multi;       // the multi sound: MULTI and its browser on the SOUNDS page
 mod own;         // the app's own sounds on the EWI's page: their browser, the phrase going round
 mod rigs;        // the EWI and SL88 pages: the rigs they play, their MIXER strips
@@ -171,9 +172,9 @@ pub const DRUM_LANES: usize = 12;
 struct Seen<T> { song: Song, heard: bool, what: std::sync::Arc<T> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field { Mode, Beats, Bpm, Meter, Ticks, Snap, Listen, Advance, Follow, Hold, Cue, Perform, Ring, Names, Score, ScoreKey, Staff, Shown, Transpose }
+pub enum Field { Mode, Beats, Bpm, Meter, Ticks, Snap, Listen, Advance, Follow, Hold, Cue, Perform, Ring, Signs, Names, Score, ScoreKey, Staff, Shown, Transpose }
 /// In ←→ order = left to right as `view::play` draws them (a test looks: play_line_order.rs).
-const FIELDS: [Field; 19] = [Field::Mode, Field::Beats, Field::Listen, Field::Advance, Field::Follow, Field::Cue, Field::Hold, Field::Perform, Field::Ring, Field::Names, Field::Score, Field::ScoreKey, Field::Staff, Field::Shown, Field::Transpose, Field::Bpm, Field::Meter, Field::Ticks, Field::Snap];
+const FIELDS: [Field; 20] = [Field::Mode, Field::Beats, Field::Listen, Field::Advance, Field::Follow, Field::Cue, Field::Hold, Field::Perform, Field::Ring, Field::Signs, Field::Names, Field::Score, Field::ScoreKey, Field::Staff, Field::Shown, Field::Transpose, Field::Bpm, Field::Meter, Field::Ticks, Field::Snap];
 
 /// Keys that act as "hold this, then press arrows".
 const HOLD_KEYS: [Act; 8] = [Act::Edit, Act::Velocity, Act::Length, Act::Scale, Act::Nudge, Act::Divide, Act::MoveCol, Act::PageMap];
@@ -193,7 +194,15 @@ pub const UNDO_MAX: usize = 200;
 
 /// What undo restores: the song and where the cursor was.
 #[derive(Clone)]
-struct Snapshot { id: u64, song: Song, cur_v: usize, cur_s: usize, seq_cur: usize, focus: Focus, pat_anchor: Option<(usize, Tk)>, locks: Locks }
+struct Snapshot { id: u64, song: Song, cur_v: usize, cur_s: usize, seq_cur: usize, focus: Focus, pat_anchor: Option<(usize, Tk)>, locks: Locks,
+    /// RHY: the setting / the list of pages the cursor was on (not in the text: that page's steps aren't kept)
+    row: (Option<RhyRow>, bool) }
+/// An undo / redo step: made here, or one of the last run's, left where the shell keeps it until it is gone back to (200 of
+/// them read before the window opened took up to seconds on a huge song).
+enum Step { Here(Box<Snapshot>), Kept(u64) }
+impl Step { fn id(&self) -> u64 { match self { Step::Here(s) => s.id, Step::Kept(id) => *id } } }
+/// Reads the text of an undo / redo step the shell keeps, by id (`App::restore_session_later`).
+pub type ReadStep = Box<dyn Fn(u64) -> Option<String> + Send>;
 /// The play locks (start, end): undo puts them back with the slots they were on.
 type Locks = (Option<(usize, Tk)>, Option<(usize, Tk)>);
 
@@ -221,7 +230,7 @@ impl Snapshot {
         let song = Song::from_text(it.next()?)?;
         let n = |i: usize| w.get(i).and_then(|x| x.parse::<usize>().ok());
         let pat_anchor = match (n(4), w.get(5).and_then(|x| crate::model::text_tk(x, old))) { (Some(v), Some(t)) => Some((v, t)), _ => None };
-        Some(Snapshot { id, song, cur_v: n(0)?, cur_s: n(1)?, seq_cur: n(2)?, focus: FOCI[n(3)?.min(FOCI.len() - 1)], pat_anchor, locks })
+        Some(Snapshot { id, song, cur_v: n(0)?, cur_s: n(1)?, seq_cur: n(2)?, focus: FOCI[n(3)?.min(FOCI.len() - 1)], pat_anchor, locks, row: (None, false) })
     }
 }
 
@@ -331,7 +340,9 @@ pub type TestNote = (Option<u8>, u8);
 #[derive(Clone, Debug, Default)]
 pub struct MixPage { pub inst: usize, pub row: usize,
     /// the strip it was on after the last key: its place, its channel (`App::mix_at`)
-    pub(crate) on: Option<(usize, u8)> }
+    pub(crate) on: Option<(usize, u8)>,
+    /// the meters as last seen, and when they last changed (`App::meters_move`)
+    pub(crate) seen: std::cell::Cell<(u32, f64)> }
 
 /// The SAMPLE page (2026-11-28, above SOUNDS on the page map): which instruments to capture, the settings, the captures
 /// under way. The cursor: on the list (`param` None, its instrument `inst`), on setting i (`capture::SETTINGS`), or on
@@ -418,6 +429,10 @@ pub struct Shell {
     pub quit_asked: bool,
     /// Set by a shell when something it changed is on screen (a plugin's settings arrived): one frame.
     pub redraw: std::cell::Cell<bool>,
+    /// No block of sound is asked for just now (a host that suspended the plugin): a playback that waits moves nothing.
+    pub asleep: bool,
+    /// Whether the song and RHY's chain played at the last look (`frame_due`).
+    pub(crate) play_seen: std::cell::Cell<(bool, bool)>,
     /// Songs loaded so far (`load_song`): a host-synced shell restarts from the host's position after one.
     pub loads: u64,
     /// Makes the sound of a channel for a capture (the SAMPLE page): the shells that can (built-in sounds, Audio Units)
@@ -430,7 +445,7 @@ impl Default for Shell {
     fn default() -> Self {
         Shell { bpm_editable: true, sound_on: false, sound_params: crate::sound::no_params, sound_arts: crate::sound::no_arts, shapes: crate::sound::PLAIN, meters: crate::sound::new_meters(),
             au_instruments: vec![], au_effects: vec![], au_info: Default::default(), au_values: Default::default(), au_texts: Default::default(), au_files: Default::default(), multis: vec![],
-            au_window: None, au_open: None, quit_asked: false, redraw: Default::default(), loads: 0, capture: None, rigs: vec![] }
+            au_window: None, au_open: None, quit_asked: false, redraw: Default::default(), asleep: false, play_seen: Default::default(), loads: 0, capture: None, rigs: vec![] }
     }
 }
 
@@ -499,6 +514,8 @@ pub struct App {
     pub perform: bool,
     /// STOP on the PLAY line: the notes play mode plays stop by themselves `RING[ring]` after their key is let go (0: they don't).
     pub ring: usize,
+    /// SIGNS on the PLAY line: degrees, octaves and velocities as symbols (`signs`) instead of numbers and squares.
+    pub signs: bool,
     /// NOTES on the PLAY line: each note's name as heard (D5, Cb3) where its fx labels go, on tuned columns.
     pub names: bool,
     /// SCORE on the PLAY line (2026-12-14): the song as a pianist's score over the lower half of the pattern screen (`view::score`).
@@ -516,6 +533,9 @@ pub struct App {
     pub(crate) perf_at: PerfAt,
     /// The seam view (G): the screen shows the second half of one pattern and the first half of the next.
     pub seam: bool,
+    /// Minimal (F+H, pad RB + R3, the command menu's PLAY): the pattern screen shows only the sequence and the pattern, each column
+    /// by its colour alone (`view::bare`).
+    pub minimal: bool,
     /// The light "paper" theme (P): ink on cream instead of the dark screen.
     pub paper: bool,
     /// The pattern's layout (V): columns, bars, overview.
@@ -532,8 +552,10 @@ pub struct App {
     pub sess: SessPage,
     /// The keys down and the taps armed (`input::Input`).
     pub(crate) input: crate::input::Input,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    /// Where the steps of the last run are (`Step::Kept`).
+    kept: Option<ReadStep>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The hold key whose edits are merged into one undo step (X+→→→ undoes in one go).
     edit_group: Option<Act>,
     /// The patterns (and which columns are CC) as the last edit pass left them: a pattern still the same copy needs
@@ -609,9 +631,9 @@ impl App {
             song, player: Player::new(),
             cur_v: 0, cur_t: 0, cur_fx: None, fx_map: None, marks_map: None, marks_at: (0, 0), marks_x: None, fx_col: None, pat_anchor: None, view: 0, view_pos: vec![], pad: Default::default(), util_back: None, trk: TrkPage::default(), snd: SndPage::default(), mix: MixPage::default(), cap: CapPage::default(), help: HelpPage::default(), shell: Shell::default(), rigs: Default::default(), rig_page: Default::default(), own_song: own::small_song(), own_was: None, setup: None, setup_row: 0, focus: Focus::Pattern,
             seq_cur: 0, seq_anchor: None, seq_field: None, last_slot: 0,
-            keys: Default::default(), keys_file: None, follow: true, perform: false, ring: 0, names: false, score: false, tour: None, score_written: false, perf: vec![], up_at: f64::NEG_INFINITY, perf_at: PerfAt::default(), seam: false, paper: false, layout: Layout::Columns, advance: Advance::Stay, listen: Audition::Chord, tick_exact: false, halo_at: None, ms_msg: None, merged: (f64::NEG_INFINITY, 0), last_key_at: f64::NEG_INFINITY, play_mode: PlayMode::BarStart, pre_beats: 1,
+            keys: Default::default(), keys_file: None, follow: true, perform: false, ring: 0, signs: false, names: false, score: false, tour: None, score_written: false, perf: vec![], up_at: f64::NEG_INFINITY, perf_at: PerfAt::default(), seam: false, paper: false, minimal: false, layout: Layout::Columns, advance: Advance::Stay, listen: Audition::Chord, tick_exact: false, halo_at: None, ms_msg: None, merged: (f64::NEG_INFINITY, 0), last_key_at: f64::NEG_INFINITY, play_mode: PlayMode::BarStart, pre_beats: 1,
             clip: None, pending_oct: None, type_ref: None, input: Default::default(), files, sess: Default::default(),
-            undo: vec![], redo: vec![], edit_group: None, settled: Default::default(), slots_seen: vec![], next_id: std::cell::Cell::new(1), score_seen: Default::default(), plan_seen: Default::default(),
+            kept: None, undo: vec![], redo: vec![], edit_group: None, settled: Default::default(), slots_seen: vec![], next_id: std::cell::Cell::new(1), score_seen: Default::default(), plan_seen: Default::default(),
             rhythm: None, inner: None, rhythm_live: false, nested: false,
         };
         a.mark_settled();
@@ -667,15 +689,19 @@ impl App {
     }
 
     /// Call once per frame (and from the MIDI thread is fine too): keeps the view following playback.
-    pub fn update(&mut self, now: f64) {
+    pub fn update(&mut self, now: f64) { self.update_seen(now, now) }
+    /// The same from an audio block: `now` is when it is heard, `seen` the time on the screen's clock. The page turns with the
+    /// playhead (it turned the output's latency early: 180 ms on Bluetooth, no playhead on it meanwhile).
+    pub(crate) fn update_seen(&mut self, now: f64, seen: f64) {
         self.player.built_in_sounds = self.shell.sound_on;
         self.nested = false;                                     // (a key that panicked left it set)
         self.player.schedule(&self.song, now);
         self.rhythm_along(now, LOOKAHEAD);
-        self.rhythm_follow(now);
-        if let Some(np) = self.player.now_playing(now) {
+        self.rhythm_follow(seen);
+        if let Some(np) = self.player.now_playing(seen) {
             if !np.pre && self.follow && self.seq_cur != np.slot && np.slot < self.song.seq.len() && self.marks_map.is_none() {
                 self.seq_cur = np.slot; self.last_slot = np.slot;
+                self.edit_group = None;                       // (a key held on: what it does to this bar is a step of its own)
                 self.seq_anchor = None; self.pat_anchor = None; self.seq_field = None;
                 self.clamp_row();
             }

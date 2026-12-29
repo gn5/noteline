@@ -16,7 +16,9 @@ use std::path::Path;
 pub struct Audio { pub data: Vec<f32>, pub chans: usize, pub rate: u32 }
 
 impl Audio {
-    pub fn new(data: Vec<f32>, chans: usize, rate: u32) -> Audio {
+    pub fn new(mut data: Vec<f32>, chans: usize, rate: u32) -> Audio {
+        // (one NaN in a float file would stay in every filter and echo after it: silence till a restart)
+        for x in &mut data { if !x.is_finite() { *x = 0.0; } }
         if chans <= 2 { return Audio { data, chans, rate }; }
         let data = data.chunks_exact(chans).flat_map(|f| [f[0], f[1]]).collect();
         Audio { data, chans: 2, rate }

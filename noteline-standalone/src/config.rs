@@ -63,6 +63,8 @@ pub struct Engine {
     /// The cursor's column's channel: where an instrument set to it plays
     pub live_ch: Arc<AtomicU8>,
     pub audio_on: Arc<AtomicBool>,
+    /// The audio is being started again (another OUTPUT, BUFFER, RATE).
+    pub restarting: Arc<AtomicBool>,
     pub cpu: Cpu,
     /// new MIDI out connections go to the MIDI thread
     pub midi_tx: Sender<crate::midiout::Out>,
@@ -73,6 +75,8 @@ pub struct Engine {
     ins: Vec<In>,
     pub names: Vec<String>,
     seen: Vec<(String, bool, u32)>,
+    /// the audio devices and the MIDI out ports as last seen
+    outs_seen: Option<(Vec<u32>, Vec<String>)>,
     cue: Cue,
     #[cfg(feature = "sound")]
     pub audio: Option<crate::audio::Audio>,
@@ -81,13 +85,18 @@ pub struct Engine {
     info_out: String,
 }
 
+/// Two more things `apply` compares, not rows: whether the MIDI port is there, the device that plays.
+const MIDI_THERE: &str = "midi_out there";
+#[cfg(feature = "sound")]
+const OUT_ID: &str = "out id";
+
 impl Engine {
     pub fn new(app: Arc<Mutex<App>>, clock: Instant, outbox: Arc<Mutex<Vec<MidiEvent>>>, midi_tx: Sender<crate::midiout::Out>) -> Engine {
         let cue = app.lock().unwrap_or_else(|e| e.into_inner()).player.cue.clone();
         Engine {
-            app, clock, outbox, live: Arc::default(), live_ch: Arc::new(AtomicU8::new(255)), audio_on: Arc::default(), cpu: Cpu::default(), midi_tx,
+            app, clock, outbox, live: Arc::default(), live_ch: Arc::new(AtomicU8::new(255)), audio_on: Arc::default(), restarting: Arc::default(), cpu: Cpu::default(), midi_tx,
             timing: crate::hosttime::Timing { host: crate::hosttime::HostClock::new(clock), stats: Arc::default(), midi_offset: Arc::default() },
-            ins: vec![], names: vec![], seen: vec![], cue, #[cfg(feature = "sound")] audio: None, applied: vec![], info_out: String::new(),
+            ins: vec![], names: vec![], seen: vec![], outs_seen: None, cue, #[cfg(feature = "sound")] audio: None, applied: vec![], info_out: String::new(),
         }
     }
 
@@ -104,8 +113,10 @@ impl Engine {
             outs.extend(devs.iter().map(|x| x.name.clone()));
             // the first time: a USB interface if there is one
             let usb = devs.iter().position(|x| x.usb).map_or(0, |i| i + 1);
+            // the one chosen stays a choice while it is unplugged: the system's plays meanwhile
+            if let Some(w) = pick("out").filter(|w| !outs.contains(w)) { outs.push(w); }
             let o = at(&outs, pick("out"), usb);
-            let id = if o == 0 { d::system_default() } else { Some(devs[o - 1].id) };
+            let id = o.checked_sub(1).and_then(|i| devs.get(i)).map(|d| d.id).or_else(d::system_default);
             let rates: Vec<f64> = id.map(d::rates).unwrap_or_default();
             let now_rate = id.and_then(d::rate).unwrap_or(48000.0);
             let rate_txt: Vec<String> = rates.iter().map(|r| format!("{r:.0} Hz")).collect();
@@ -123,6 +134,7 @@ impl Engine {
         }
         let mut outs = vec![VIRTUAL.to_string()];
         outs.extend(crate::midiout::destinations());
+        if let Some(w) = pick("midi_out").filter(|w| !outs.contains(w)) { outs.push(w); }
         rows.push(Row::new("MIDI OUT", "midi_out", "OUT", outs.clone(), at(&outs, pick("midi_out"), 0)));
         let offs: Vec<String> = (-OFFSET_MS..=OFFSET_MS).map(offset_text).collect();
         rows.push(Row::new("MIDI OUT", "midi_offset", "OUT TIMING", offs.clone(), at(&offs, pick("midi_offset"), OFFSET_MS as usize)));
@@ -158,22 +170,51 @@ impl Engine {
     /// Start (or restart) whatever differs from what runs; then the info lines and the file.
     pub fn apply(&mut self, setup: &mut Setup) {
         setup.keep();
-        let now: Vec<(String, String)> = setup.rows.iter().map(|r| (r.key.to_string(), r.value().to_string())).collect();
-        let applied = std::mem::take(&mut self.applied);
-        #[cfg_attr(not(feature = "sound"), allow(unused_variables))]
-        let first = applied.is_empty();
-        let differs = |k: &str| applied.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str()) != setup.value(k);
+        let mut now: Vec<(String, String)> = setup.rows.iter().map(|r| (r.key.to_string(), r.value().to_string())).collect();
+        // (a device or a port that went, or is back: what plays changes though the choice didn't)
+        now.push((MIDI_THERE.into(), Self::midi_there(setup).to_string()));
         #[cfg(feature = "sound")]
-        if differs("out") || differs("rate") || differs("buffer") || first {
-            self.start_audio(setup);
-        }
+        now.push((OUT_ID.into(), Self::out_id(setup)));
+        #[cfg(feature = "sound")]
+        let restart = self.audio_restarts(setup);
+        let applied = std::mem::take(&mut self.applied);
+        let differs = |k: &str| applied.iter().find(|(a, _)| a == k) != now.iter().find(|(a, _)| a == k);
+        #[cfg(feature = "sound")]
+        if restart { self.start_audio(setup); }
         self.timing.midi_offset.store(setup.value("midi_offset").and_then(offset_of).unwrap_or(0), Ordering::Relaxed);
-        if differs("midi_out") { self.connect_out(setup.value("midi_out").unwrap_or(VIRTUAL)); }
+        if differs("midi_out") || differs(MIDI_THERE) { self.connect_out(setup.value("midi_out").unwrap_or(VIRTUAL)); }
         self.listen(setup);
         self.applied = now;
         self.info(setup);
         let _ = std::fs::create_dir_all(library::default_root());
         let _ = std::fs::write(path(), setup.to_text());
+    }
+
+    /// Whether the MIDI OUT port chosen is there now.
+    fn midi_there(setup: &Setup) -> bool { setup.value("midi_out").is_some_and(|w| w == VIRTUAL || crate::midiout::destinations().iter().any(|d| d == w)) }
+    /// The device that plays for the OUTPUT chosen: its number, else the system's (chosen, or standing in for one unplugged).
+    #[cfg(feature = "sound")]
+    fn out_id(setup: &Setup) -> String {
+        let out = setup.value("out").unwrap_or(SYSTEM);
+        crate::devices::outputs().into_iter().find(|x| out != SYSTEM && x.name == out).map_or_else(
+            // (its number too: headphones plugged in are another default, with a latency and a buffer of their own)
+            || format!("{SYSTEM} {}", crate::devices::system_default().unwrap_or(0)), |x| x.id.to_string())
+    }
+    /// Whether `apply` will start the audio again (a plugin's window has to close first: its unit goes with the old one).
+    #[cfg(feature = "sound")]
+    pub fn audio_restarts(&self, setup: &Setup) -> bool {
+        let was = |k: &str| self.applied.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+        self.applied.is_empty() || ["out", "rate", "buffer"].iter().any(|k| was(k) != setup.value(k)) || was(OUT_ID) != Some(Self::out_id(setup).as_str())
+    }
+    /// Whether an audio device or a MIDI out port came or went since the last time (asked twice a second).
+    pub fn outs_moved(&mut self) -> bool {
+        #[cfg(feature = "sound")]
+        let devs = { let mut d = crate::devices::all(); d.extend(crate::devices::system_default()); d };
+        #[cfg(not(feature = "sound"))]
+        let devs = vec![];
+        let now = Some((devs, crate::midiout::destinations()));
+        if now == self.outs_seen { return false; }
+        std::mem::replace(&mut self.outs_seen, now).is_some()
     }
 
     /// The cursor's column's channel, after each key (the cursor may be on another column now).
@@ -184,7 +225,10 @@ impl Engine {
     #[cfg(feature = "sound")]
     fn start_audio(&mut self, setup: &Setup) {
         use crate::devices as d;
-        if let Some(a) = self.audio.take() { self.audio_on.store(false, Ordering::Relaxed); a.stop(); }
+        // (meanwhile the MIDI thread leaves the player alone: it sent the sounds' notes out as MIDI, whose ends the new callback
+        // then kept to itself: stuck notes. The song waits, and goes on from there: `Player::waited`)
+        self.restarting.store(true, Ordering::Release);
+        if let Some(a) = self.audio.take() { self.audio_on.store(false, Ordering::Release); a.stop(); }
         let out = setup.value("out").unwrap_or(SYSTEM);
         let id = if out == SYSTEM { None } else { d::outputs().into_iter().find(|x| x.name == out).map(|x| x.id) };
         let target = id.or_else(d::system_default);
@@ -193,7 +237,8 @@ impl Engine {
             if let Some(b) = setup.value("buffer").and_then(|s| s.split(' ').next()?.parse::<u32>().ok()) { d::set_buffer(t, b); }
         }
         self.audio = crate::audio::Audio::start(self.app.clone(), self.clock, self.outbox.clone(), id, self.cpu.clone(), self.live.clone(), &self.timing);
-        self.audio_on.store(self.audio.is_some(), Ordering::Relaxed);
+        self.audio_on.store(self.audio.is_some(), Ordering::Release);
+        self.restarting.store(false, Ordering::Release);
         if self.audio.is_none() { eprintln!("no audio output: MIDI only"); }
     }
 
@@ -201,7 +246,11 @@ impl Engine {
         let out = if name == VIRTUAL { crate::midiout::Out::virtual_port("Noteline") } else { crate::midiout::Out::port(name) };
         match out {
             Ok(c) => { let _ = self.midi_tx.send(c); self.info_out = format!("MIDI out: {name}"); }
-            Err(e) => self.info_out = format!("MIDI out: {name}: {e}"),
+            // unplugged: the virtual port meanwhile (it is taken up again once it is back)
+            Err(e) => {
+                if let Ok(c) = crate::midiout::Out::virtual_port("Noteline") { let _ = self.midi_tx.send(c); }
+                self.info_out = format!("MIDI out: {name}: {e}; {VIRTUAL} meanwhile");
+            }
         }
     }
 
@@ -285,7 +334,8 @@ impl Engine {
                 Some(a) => {
                     let out = setup.value("out").unwrap_or(SYSTEM);
                     let id = if out == SYSTEM { d::system_default() } else { d::outputs().into_iter().find(|x| x.name == out).map(|x| x.id) };
-                    let name = id.and_then(|i| d::outputs().into_iter().find(|x| x.id == i)).map_or(out.to_string(), |x| x.name);
+                    let (id, gone) = match id { Some(i) => (Some(i), ""), None => (d::system_default(), " (the one chosen isn't plugged in)") };
+                    let name = id.and_then(|i| d::outputs().into_iter().find(|x| x.id == i)).map_or(out.to_string(), |x| x.name) + gone;
                     let b = id.and_then(d::buffer).unwrap_or(0);
                     let lat = id.map_or(0, d::output_latency);
                     format!("audio: {name} · {:.0} Hz · {b} frames = {:.1} ms · device latency {:.1} ms", a.rate, b as f64 * 1000.0 / a.rate, lat as f64 * 1000.0 / a.rate)   // the page wraps it at the dots
@@ -381,6 +431,18 @@ pub fn about() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_output_or_port_unplugged_stays_chosen() {
+        let mut s = Setup { saved: vec![("out".into(), "Gone Interface".into()), ("midi_out".into(), "Gone Synth".into())], ..Setup::default() };
+        for _ in 0..2 {                                        // (SETUP opened twice while they are away)
+            s.keep();
+            s.rows = Engine::rows(&s);
+        }
+        assert!(s.to_text().contains("midi_out Gone Synth"), "{}", s.to_text());
+        assert!(!Engine::midi_there(&s));
+        #[cfg(feature = "sound")]
+        { assert!(s.to_text().contains("out Gone Interface")); assert!(Engine::out_id(&s).starts_with(SYSTEM)); }
+    }
     #[test]
     fn a_note_off_follows_its_note_on_after_the_cursor_moves() {
         let mut held = [[255u8; 128]; 17];
@@ -488,5 +550,15 @@ mod tests {
         v.sort();
         assert_eq!(v, [[0x83, 48, 0], [0x83, 60, 0], [0xB3, 64, 0], [0xE3, 0, 64]]);
         assert_eq!((channel_of(TO_COLUMN), channel_of(TO_OWN), channel_of("channel 16"), channel_of(CUE_ONLY), channel_of(OFF)), (COLUMN, OWN, 15, NOWHERE, NOWHERE));
+    }
+    /// OUTPUT "system default": the device behind it is part of what plays, so another default (headphones plugged in) starts the
+    /// audio again with that one's latency and buffer.
+    #[cfg(feature = "sound")]
+    #[test]
+    fn another_system_default_is_another_output() {
+        let Some(d) = crate::devices::system_default() else { return };
+        let mut s = Setup { saved: vec![("out".into(), SYSTEM.into())], ..Setup::default() };
+        s.rows = Engine::rows(&s);
+        assert_eq!(Engine::out_id(&s), format!("{SYSTEM} {d}"));
     }
 }

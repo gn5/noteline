@@ -21,7 +21,7 @@ fn signs(c: &mut Canvas, m: &Marks, x0: f32, y: f32, short: bool, right: f32, k:
         let t: String = (0..MAX_TIMES).filter(|i| m.ending & (1 << i) != 0).map(|i| format!("{}.", i + 1)).collect();
         let w = c.measure(&t, Face::B11) + 3.0;
         if fits(x, w) {
-            if draw { c.rect(x, y - 8.0, w, 1.0, k); c.rect(x, y - 8.0, 1.0, 5.0, k); }
+            if draw { c.bar(x, y - 8.0, w, 1.0, k); c.bar(x, y - 8.0, 1.0, 5.0, k); }
             text(c, &t, x + 2.5, y + 1.5, Face::B11);
             x += w + 3.0;
         }
@@ -53,8 +53,8 @@ fn signs(c: &mut Canvas, m: &Marks, x0: f32, y: f32, short: bool, right: f32, k:
 /// `‖:` (`start`) or `:‖`, 10 px wide.
 fn repeat_sign(c: &mut Canvas, x: f32, y: f32, start: bool, k: Color) {
     let (thick, thin, dots) = if start { (x, x + 4.0, x + 7.5) } else { (x + 7.0, x + 5.0, x + 1.5) };
-    c.rect(thick, y - 7.0, 2.5, 14.0, k);
-    c.rect(thin, y - 7.0, 1.0, 14.0, k);
+    c.bar(thick, y - 7.0, 2.5, 14.0, k);
+    c.bar(thin, y - 7.0, 1.0, 14.0, k);
     c.disc(dots + 0.5, y - 2.5, 1.3, k);
     c.disc(dots + 0.5, y + 2.5, 1.3, k);
 }
@@ -70,8 +70,8 @@ fn segno(c: &mut Canvas, cx: f32, y: f32, k: Color) {
 /// The Coda: a ring crossed.
 fn coda(c: &mut Canvas, cx: f32, y: f32, r: f32, k: Color) {
     c.ring(cx, y, r, 1.2, k);
-    c.rect(cx - r - 2.0, y - 0.5, 2.0 * r + 4.0, 1.0, k);
-    c.rect(cx - 0.5, y - r - 2.0, 1.0, 2.0 * r + 4.0, k);
+    c.bar(cx - r - 2.0, y - 0.5, 2.0 * r + 4.0, 1.0, k);
+    c.bar(cx - 0.5, y - r - 2.0, 1.0, 2.0 * r + 4.0, k);
 }
 
 /// The marks map (B tapped on a slot): a row per family, each cell its sign over its name; the cursor's cell boxed in cyan,
@@ -146,7 +146,7 @@ fn draw_marks_help(c: &mut Canvas, app: &App, cell: MarkCell, x: f32, top: f32, 
     let lh = 17.0;
     let h = (lines.iter().map(|l| lh + l.3).sum::<f32>() + 28.0).max(min_h);
     let top = top.min(H as f32 - 50.0 - h).max(12.0);
-    c.rect(x, top, w, h, col::BG);
+    c.bar(x, top, w, h, col::BG);
     c.stroke_rect(x, top, w, h, col::BOX_DIM);
     // the sign itself before the title
     let sign = !matches!(cell, MarkCell::Fine | MarkCell::Jump(_));        // those are words already in the title

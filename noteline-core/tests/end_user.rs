@@ -147,7 +147,7 @@ fn play_fields_and_bpm() {
     assert_eq!(u.app.play_mode, PlayMode::BeforeCursor);
     u.press(Key::Right); u.hold(Key::X, &[Key::Up]);        // the fields are one line: ←→ between them
     assert_eq!(u.app.pre_beats, 5);
-    for _ in 0..14 { u.press(Key::Right); }                // enter · then · follow · cue · hold · edit/play · stop · notes · score · score key · staves · bars · transpose · bpm (at the right end)
+    for _ in 0..15 { u.press(Key::Right); }                // enter · then · follow · cue · hold · edit/play · stop · signs · notes · score · score key · staves · bars · transpose · bpm (at the right end)
     assert_eq!(u.app.seq_field, Some(Field::Bpm));
     u.hold(Key::X, &[Key::Down, Key::Right]);
     assert_eq!(u.app.song.bpm, 111.0);
@@ -749,12 +749,12 @@ fn the_root_transposes_what_a_column_sends() {
     let mut c = Canvas::new(view::W, view::H, 2.0);
     view::draw(&mut c, &u.app, u.now);
     let px = |m: i32, y: f32| { let (x, wk) = view::piano_key(m); let xc = if [1, 3, 6, 8, 10].contains(&pc_of(m)) { x } else { x + wk / 2.0 }; c.buf[(y * 2.0) as usize * c.w + (xc * 2.0) as usize] };
-    let (top, low) = (view::PIANO_Y + 4.0, view::PIANO_Y + view::PIANO_H - 22.0);
+    let (top, low) = (view::PIANO_Y + 8.0, view::PIANO_Y + view::PIANO_H - 22.0);
     let blue = view::col::TRACK[0];
     assert_eq!(px(n.midi + 3, top), blue, "Eb: top band");
     assert_ne!(px(n.midi, top), blue, "C: no band");
     assert!(px(n.midi, low) != view::col::KEY_WHITE, "C: the key is coloured (the number 1)");
-    assert_eq!(px(n.midi + 3, view::PIANO_Y + 40.0), view::col::KEY_BLACK, "Eb: only its top quarter");
+    assert_eq!(px(n.midi + 3, view::PIANO_Y + 34.0), view::col::KEY_BLACK, "Eb: only its top quarter");
     u.frame("22_root_eb");
     // X+→ steps in the scale and sends Eb major's 2: F
     u.hold(Key::X, &[Key::Right]);
@@ -1569,7 +1569,7 @@ fn a_song_in_three_four_has_twelve_16ths_a_bar() {
     let mut u = User::new();
     let before = u.app.song.clone();
     u.alt(Key::Digit(3));                                   // the PLAY fields
-    for _ in 0..16 { u.press(Key::Right); }                 // from · beats · enter · then · follow · hold · cue · edit/play · notes · score · score key · staves · bars · transpose · bpm · meter
+    for _ in 0..17 { u.press(Key::Right); }                 // from · beats · enter · then · follow · hold · cue · edit/play · stop · signs · notes · score · score key · staves · bars · transpose · bpm · meter
     assert_eq!(u.app.seq_field, Some(Field::Meter));
     u.hold(Key::X, &[Key::Down]);                           // (↑↓ the whole song, ←→ this bar)
     assert_eq!(u.app.song.beats_per_bar, 3);
@@ -1614,7 +1614,7 @@ fn a_song_in_three_four_has_twelve_16ths_a_bar() {
     assert_eq!(u.app.song, before);
     u.redo();
     u.alt(Key::Digit(3));
-    for _ in 0..16 { u.press(Key::Right); }
+    for _ in 0..17 { u.press(Key::Right); }
     u.hold(Key::X, &[Key::Up]);
     assert_eq!(u.app.song.beats_per_bar, 4);
     assert!(u.app.song.patterns.iter().flatten().all(|v| v.end == key(16.0) && v.hidden.is_none()));
@@ -2256,7 +2256,7 @@ fn popups_on_the_play_fields_tracks_and_key_fx() {
     u.app.act_up(Key::X);
     assert!(view::popup(&u.app).is_none(), "only while X is held");
     let mut seen = vec![];
-    for _ in 0..16 {
+    for _ in 0..17 {
         u.press(Key::Right);
         x_down(&mut u);
         seen.push((u.app.seq_field.unwrap(), view::popup(&u.app).map(|p| p.items.len())));
@@ -2264,7 +2264,7 @@ fn popups_on_the_play_fields_tracks_and_key_fx() {
         u.app.act_up(Key::X);
     }
     assert_eq!(seen, vec![(Field::Beats, None), (Field::Listen, Some(3)), (Field::Advance, Some(3)), (Field::Follow, Some(1)),
-        (Field::Cue, None), (Field::Hold, None), (Field::Perform, None), (Field::Ring, Some(7)), (Field::Names, None), (Field::Score, None), (Field::ScoreKey, None), (Field::Staff, None), (Field::Shown, None), (Field::Transpose, None), (Field::Bpm, None), (Field::Meter, None)]);
+        (Field::Cue, None), (Field::Hold, None), (Field::Perform, None), (Field::Ring, Some(7)), (Field::Signs, None), (Field::Names, None), (Field::Score, None), (Field::ScoreKey, None), (Field::Staff, None), (Field::Shown, None), (Field::Transpose, None), (Field::Bpm, None), (Field::Meter, None)]);
     // tracks page: channel (with the columns on each), kind, root
     u.alt(Key::Digit(4));
     for (f, n) in [(TrkField::Ch, 16), (TrkField::Kind, 2), (TrkField::Root, 12)] {

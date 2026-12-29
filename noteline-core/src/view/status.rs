@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::CursorAt;
 
 
 /// `pre`: during a pre-roll, the 16ths of it still to come.
@@ -12,7 +13,7 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
         return;
     }
     if let Some(t) = app.tour_text() {                        // the first launch's tour: the line is its
-        c.text(&t, 24.0, 700.0, Face::B13, 0x4ad8e0, Align::Left);
+        c.text(&t, 24.0, 700.0, Face::B13, col::CYAN, Align::Left);
         return;
     }
     if fade <= 0.0 { return; }
@@ -22,7 +23,7 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
     let marks = app.song.mark(slot);
     if !marks.is_none() { st += &format!(" · {}", marks.describe()); }
     if app.inner.is_none() && app.focus == Focus::Sequence && app.seq_field.is_none() && app.seq_cur < app.song.seq.len() && !app.player.playing { st += " · {B} repeats and jumps"; }
-    if seam(app).is_some() { st += " · seam view ({V})"; }
+    if seam(app).is_some() { st += " · split view ({V})"; }
     if app.layout != Layout::Columns && app.inner.is_none() { st += &format!(" · {} view ({{V}})", app.layout.label()); }
     if app.focus != Focus::Pattern {                          // a mute / solo done from here: say so here too
         if let Some((_, m)) = app.ms_msg.as_ref().filter(|(at, _)| *at == app.last_key_at) { st += &format!(" · {m}"); }
@@ -38,7 +39,7 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
         if app.perform {
             let stops = if app.ring == 0 { "{SPACE} stops".to_string() } else { format!("{} each", crate::app::RING[app.ring].1) };
             st += &if app.pad.active { format!(" · PLAY MODE · A the column · B all · X again · Y back · {} · X+Y edit", stops.replace("{SPACE}", "MENU")) }
-                   else { format!(" · PLAY MODE · {{D}} the column · {{X}} all · {{C}} again · {{F}} back · {stops} · H edit") };
+                   else { format!(" · PLAY MODE · {{D}} the column · {{X}} all · {{C}} again · {{F}} back · {stops} · {{H}} edit") };
         }
         if app.pat_anchor.is_some() {
             st += " · {D} {X} {C} {B} + move edit all selected · {X}+{D} delete · {A} chord";
@@ -92,7 +93,9 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
                 let sends = if n.is_blank() { String::new() }
                     else if (0..=127).contains(&p) { format!(" · sends {}", spell(n.midi, p, t.root + shift, t.scale)) }
                     else { " · not sent (past 0–127)".into() };
-                st += &format!("{sends} · vel {}% · len {}%", n.vel, { let l = pct_of_len(n.len); if (l - l.round()).abs() < 0.05 { format!("{:.0}", l) } else { format!("{:.1}", l) } });
+                // the symbols on: the note in numbers too, while they are learnt
+                let plain = if app.signs && !n.is_blank() { format!(" · note {} {}", NAMES[pc_of(n.midi) as usize], oct_of(n.midi)) } else { String::new() };
+                st += &format!("{plain}{sends} · vel {}% · len {}%", n.vel, { let l = pct_of_len(n.len); if (l - l.round()).abs() < 0.05 { format!("{:.0}", l) } else { format!("{:.1}", l) } });
                 if app.is_drum_col(app.cur_v) && !n.is_blank() { st += &format!(" · {}", crate::sound::drum_name(p.clamp(0, 127) as u8)); }
                 if n.off != 0 { st += &format!(" · nudge {:+.2}", time_of(n.off)); }
             }
@@ -125,14 +128,16 @@ pub(super) fn status_line(c: &mut Canvas, app: &App, pre: Option<f64>, now: Opti
             Field::Advance => " · {D}+←→ where the cursor goes after ENTER: stay · next note · next in the column",
             Field::Follow => " · {D}+←→ the screen follows playback, or stays",
             Field::Hold => if app.player.hold { " · hold on: a note lasting until its own row of the next bar, the same pitch there again, rings on over the loop · {D}+←→ strike every note" }
-                else { " · hold off: every note struck again at each pass · {D}+←→ held chords ring on over the loop (keyboard Y, pad Y+L3)" },
+                else { " · hold off: every note struck again at each pass · {D}+←→ held chords ring on over the loop ({Y})" },
             Field::Cue => if app.player.cue.on() { " · cue on: playback goes round each bar until {G} or your MIDI cue (picked on SETUP, {F}+8), then is at once on the loop's next one · {D}+←→ off" }
-                else { " · cue off · {D}+←→ each bar goes round until {G} or a touch on a MIDI instrument, then the loop's next one (keyboard F+Y, pad LB+L3)" },
-            Field::Perform => " · {D}+←→ edit mode or play mode (pad X+Y, keyboard H): in play mode {D} plays the cursor's column, {X} every column, each going on to the next note",
+                else { " · cue off · {D}+←→ each bar goes round until {G} or a touch on a MIDI instrument, then the loop's next one ({F}+{Y})" },
+            Field::Perform => " · {D}+←→ edit mode or play mode ({H}): in play mode {D} plays the cursor's column, {X} every column, each going on to the next note",
             Field::Ring => if app.ring == 0 { " · play mode's notes ring on until their written end, their column's next note or {SPACE} · {D}+←→ stop each 0.25 s … 8 s after you let go" }
                 else { " · play mode's notes stop by themselves this long after you let go (sooner at their written end, or at {SPACE}) · {D}+←→ how long · {BKSP} they ring on" },
             Field::Score => " · {D}+←→ the song as a piano score over the lower half: the bars around the cursor, the cursor and the playhead on it",
             Field::ScoreKey => if app.score_written { " · the score as written, the global transpose not counted · {D}+←→ as heard" } else { " · the score as heard, the global transpose counted · {D}+←→ as written" },
+            Field::Signs => if app.signs { " · symbols: solid = the degree, ripples = the octave, a galaxy = the velocity · the numbers stay down here · {D}+←→ numbers again" }
+                else { " · numbers · {D}+←→ degrees, octaves and velocities as symbols" },
             Field::Names => " · {D}+←→ each note's name as heard (D5, Cb3: root, key fx and transpose in), written where its fx go; drum columns keep theirs, the cursor's column too while it is on its fx",
             Field::Shown => " · {D}+arrows how many bars the screen shows one under the other (1–4; mono and harmonic: in each of their six places) · {BKSP} one",
             Field::Transpose => " · {D}+←→ transpose the song ±1 semitone · {D}+↑↓ ±12 (up to ±24) · {BKSP} none · on top of roots and key fx; drum columns stay",
@@ -301,7 +306,7 @@ pub(super) fn page_title(c: &mut Canvas, t: &str, x: f32, y: f32) {
 }
 
 // ----- piano strip (A0..C8) -----
-pub(super) const P_LO: i32 = 21; const P_HI: i32 = 108;
+pub(super) const P_LO: i32 = 21; pub(super) const P_HI: i32 = 108;
 pub(super) const P_X: f32 = 24.0; const P_W: f32 = W as f32 - 48.0; const P_Y: f32 = 606.0; const P_H: f32 = 74.0; const P_BH: f32 = 44.0;
 pub(super) const P_BAND: f32 = P_H / 4.0; // top quarter: MIDI notes sent
 pub(super) fn is_black(m: i32) -> bool { [1, 3, 6, 8, 10].contains(&pc_of(m)) }
@@ -314,76 +319,150 @@ pub fn piano_key(m: i32) -> (f32, f32) {
     (P_X + whites.iter().position(|x| *x == w).unwrap_or(0) as f32 * wk, wk)
 }
 /// Where the top band (absolute MIDI notes) and the rest of the key (the note numbers) are, in screen px.
-pub const PIANO_Y: f32 = P_Y; pub const PIANO_BAND: f32 = P_BAND; pub const PIANO_H: f32 = P_H; pub const PIANO_BH: f32 = P_BH;
+pub const PIANO_Y: f32 = P_Y; pub const PIANO_H: f32 = P_H; pub const PIANO_BH: f32 = P_BH;
+
+/// A colour to fill a light key with: one near the key's own and pale (channel 16's grey, 11's mint, the SL88's
+/// blue) deeper, or it would pass for the key.
+fn deep(cl: Color) -> Color {
+    let f = |s: u32| (cl >> s) & 255;
+    let (r, g, b) = (f(16), f(8), f(0));
+    let near: u32 = [16, 8, 0].into_iter().map(|s| f(s).abs_diff((col::KEY_WHITE >> s) & 255)).sum();
+    if near >= 130 || r.max(g).max(b) - r.min(g).min(b) >= 110 { return cl; }   // (a strong hue stands out as it is)
+    let d = |v: u32| v * 5 / 8;
+    d(r) << 16 | d(g) << 8 | d(b)
+}
+/// A track's part of a piano key: its colour, how strongly it is filled (0: not), and whether it is outlined (played next;
+/// faint: only by play mode's B).
+struct KeyMark { m: i32, track: Option<usize>, cl: Color, fill: f32, next: Option<CursorAt> }
 
 /// Two views per track in its colour: the whole key shows the note's number as if the root were C
 /// (relative), the top quarter the absolute MIDI note sent (the number moved up by the root).
+/// The shape says when: filled = sounding now, dark with an outline = on the cursor's tick (played next), faintly filled = written
+/// to last past the cursor (edit mode). The track's number is on its key.
 pub(super) fn draw_piano(c: &mut Canvas, app: &App, now: f64) {
+    super::touches::aurora(c, app, P_Y - 2.0, now);
     let whites: Vec<i32> = (P_LO..=P_HI).filter(|m| !is_black(*m)).collect();
     let wk = P_W / whites.len() as f32;
     let key_x = |m: i32| piano_key(m).0;
-    let mut marks: Vec<(i32, Color, f32)> = vec![];   // relative: the whole key
-    let mut abs: Vec<(i32, Color, f32)> = vec![];     // absolute: the top quarter
-    fn add(l: &mut Vec<(i32, Color, f32)>, m: i32, cl: Color, a: f32) { if !l.iter().any(|(mm, cc, _)| *mm == m && *cc == cl) { l.push((m, cl, a)); } }
-    for s in &app.player.sounding {
-        if now >= s.t0 && now <= s.t1 { add(&mut marks, s.rel, col::TRACK[s.ch as usize % 16], if app.player.playing { 0.45 + 0.55 * s.vel as f32 / 100.0 } else { 1.0 }); }
-    }
-    for (ch, m) in app.player.sent_notes() { add(&mut abs, *m as i32, col::TRACK[*ch as usize % 16], 1.0); }
-    if !app.player.playing && app.rig_here().is_none() {
-        for (vi, cn) in app.cursor_notes().iter().enumerate() {
-            if let Some((r, m, aligned)) = cn {
-                let a = if *aligned { 1.0 } else { 0.35 };
-                add(&mut marks, *r, track_color(app, vi), a);
-                add(&mut abs, *m, track_color(app, vi), a);
-            }
+    let mut marks: Vec<KeyMark> = vec![];   // relative: the whole key, a part a track
+    let mut abs: Vec<KeyMark> = vec![];     // absolute: the top quarter, a part a colour
+    fn add(l: &mut Vec<KeyMark>, k: KeyMark) {
+        match l.iter_mut().find(|o| o.m == k.m && o.track == k.track && o.cl == k.cl) {
+            Some(o) => { o.fill = o.fill.max(k.fill); if o.next != Some(CursorAt::Column) { o.next = k.next.or(o.next); } }
+            None => l.push(k),
         }
+    }
+    for s in &app.player.sounding {
+        if now >= s.t0 && now <= s.t1 {
+            let fill = if app.player.playing { 0.45 + 0.55 * s.vel as f32 / 100.0 } else { 1.0 };
+            add(&mut marks, KeyMark { m: s.rel, track: Some(s.track).filter(|t| *t < app.song.tracks.len()), cl: col::TRACK[s.ch as usize % 16], fill, next: None });
+        }
+    }
+    for (ch, m) in app.player.sent_notes() { add(&mut abs, KeyMark { m: *m as i32, track: None, cl: col::TRACK[*ch as usize % 16], fill: 1.0, next: None }); }
+    let written = if !app.player.playing && app.rig_here().is_none() { app.cursor_notes() } else { vec![] };
+    for n in &written {
+        let (fill, next) = if n.at == CursorAt::Held { (0.4, None) } else { (0.0, Some(n.at)) };
+        let cl = track_color(app, n.track);
+        add(&mut marks, KeyMark { m: n.rel, track: Some(n.track), cl, fill, next });
+        add(&mut abs, KeyMark { m: n.sent, track: None, cl, fill, next });
     }
     // a rig's page: the keys down on its instrument, as they sound
     if let Some((k, e)) = app.rig_here().and_then(|k| Some((k, app.shell.rigs.get(k)?))) {
-        for n in e.down() { add(&mut marks, n as i32 + app.rigs[k].transpose, col::RIG[k], 1.0); }
+        for n in e.down() { add(&mut marks, KeyMark { m: n as i32 + app.rigs[k].transpose, track: None, cl: col::RIG[k], fill: 1.0, next: None }); }
     }
-    // calm keys; in the paper theme picked so they still come out as light keys with dark sharps
-    let (kw, kb, sep, lab) = if app.paper { (0x0c0c0c, 0x9a9a9a, 0x3a3a3a, 0x505050) } else { (col::KEY_WHITE, col::KEY_BLACK, 0x000000, 0x5a5a5a) };
-    let band = |c: &mut Canvas, m: i32, x: f32, w: f32| {
-        let l: Vec<&(i32, Color, f32)> = abs.iter().filter(|e| e.0 == m).collect();
+    marks.sort_by_key(|k| k.track);
+    // light keys and black ones, shaded (`shade`), so the notes stand out; in the paper theme picked so they come out the same way round
+    let (kw, kb, sep, lab) = if app.paper { (0x0c0c0c, 0xd8d8d8, 0x3a3a3a, 0x505050) } else { (col::KEY_WHITE, col::KEY_BLACK, 0x000000, 0x5a5a5a) };
+    let (hi, lo) = if app.paper { (0x000000, 0xffffff) } else { (0xffffff, 0x000000) };
+    let light = |m: i32| !app.paper && !is_black(m);         // a track's colour is too pale to write or draw a line with here
+    // a key's front corners are round (the top quarter ends inside the key)
+    const FOOT: f32 = 2.5;
+    let foot = |h: f32| if h > P_BAND { [0.0, 0.0, FOOT, FOOT] } else { [0.0; 4] };
+    // one part: its fill, inside its outline with a gap when it has both (on a light key the outline is round a dark ground)
+    let part = |c: &mut Canvas, k: &KeyMark, x: f32, y: f32, w: f32, h: f32, soft: f32| {
+        let Some(next) = k.next else { c.round(x, y, w, h, foot(h), if light(k.m) { deep(k.cl) } else { k.cl }, k.fill * soft); return };
+        if light(k.m) { c.round(x, y, w, h, foot(h), col::KEY_NEXT, 1.0); }
+        if k.fill > 0.0 { c.bar_a(x + 3.0, y + 3.0, w - 6.0, h - 6.0, k.cl, k.fill * soft); }
+        let (a, l) = if next == CursorAt::Column { (1.0, 2.0) } else { (0.6, 1.5) };
+        c.outline(x, y, w, h, FOOT, l, (f32::MAX, f32::MAX), k.cl, a);
+    };
+    let band = |c: &mut Canvas, m: i32, x: f32, w: f32, base: Color| {
+        let l: Vec<&KeyMark> = abs.iter().filter(|e| e.m == m).collect();
         if l.is_empty() { return; }
         let sw = w / l.len() as f32;
-        for (i, e) in l.iter().enumerate() { c.rect(x + i as f32 * sw, P_Y, sw, P_BAND, sep); c.rect_a(x + i as f32 * sw, P_Y, sw, P_BAND, e.1, e.2); }
+        c.rect(x, P_Y, w, P_BAND, base);
+        for (i, e) in l.iter().enumerate() { part(c, e, x + i as f32 * sw, P_Y, sw, P_BAND, 1.0); }
         c.rect(x, P_Y + P_BAND, w, 1.0, sep);
     };
-    let paint = |c: &mut Canvas, m: i32, x: f32, y: f32, w: f32, h: f32, base: Color| {
-        c.rect(x, y, w, h, base);
-        let l: Vec<&(i32, Color, f32)> = marks.iter().filter(|e| e.0 == m).collect();
+    // `low`: the middle of the numbers' lowest line
+    let numbers = app.inner.is_none();                       // (RHY has one column)
+    let paint = |c: &mut Canvas, m: i32, x: f32, w: f32, h: f32, base: Color, low: f32| {
+        c.round(x, P_Y, w, h, foot(h), base, 1.0);
+        let l: Vec<&KeyMark> = marks.iter().filter(|e| e.m == m).collect();
         if l.is_empty() { return; }
         let sw = w / l.len() as f32;
-        for (i, e) in l.iter().enumerate() { c.rect_a(x + i as f32 * sw, y, sw, h, e.1, e.2 * 0.7); } // softer than the sent-MIDI band on top }
+        for (i, e) in l.iter().enumerate() { part(c, e, x + i as f32 * sw, P_Y, sw, h, 0.95); }
+        if !numbers { return; }
+        let mut ns: Vec<(usize, &KeyMark)> = l.iter().filter_map(|e| Some((e.track? + 1, *e))).collect();
+        // on a bright fill dark, else in the track's colour (a light key faintly filled: dark; the paper theme's dark keys: light, as its colours are dark)
+        let ink = |e: &KeyMark| if e.fill > 0.4 || (light(m) && e.next.is_none()) || (app.paper && base == kb) { 0x080808 } else { e.cl };
+        if ns.iter().all(|(n, _)| c.measure(&n.to_string(), Face::B9) <= sw) {
+            for (i, e) in l.iter().enumerate() { if let Some(t) = e.track { c.text(&(t + 1).to_string(), x + (i as f32 + 0.5) * sw, low, Face::B9, ink(e), Align::Center); } }
+        } else {
+            // too narrow side by side: one above the other on a dark ground, two lines, the cursor's first, "+" for the rest
+            ns.sort_by_key(|(n, _)| *n != app.cur_v + 1);
+            let lines = ns.len().min(2);
+            c.rect(x + 1.0, low - 4.5 - (lines - 1) as f32 * 9.0, w - 2.0, lines as f32 * 9.0, if light(m) { col::KEY_NEXT } else { base });
+            for i in 0..lines {
+                let more = ns.len() > 2 && i == 1;
+                let (t, cl) = if more { ("+".to_string(), 0x9a9a9a) } else { (ns[i].0.to_string(), if app.paper && base == kb { 0x080808 } else { ns[i].1.cl }) };
+                c.text(&t, x + w / 2.0, low - (lines - 1 - i) as f32 * 9.0, Face::B9, cl, Align::Center);
+            }
+        }
+    };
+    // a key's depth: light on its left edge, and its front lip, gone while it is down (it sounds) or marked as next
+    let shade = |c: &mut Canvas, m: i32, x: f32, w: f32, h: f32| {
+        let flat = marks.iter().any(|k| k.m == m && (k.fill > 0.4 || k.next.is_some()));
+        if is_black(m) {
+            c.rect_a(x + w + 1.0, P_Y, 2.0, h + 1.0, lo, 0.25);   // its shadow on the next white key
+            if !flat { c.rect_a(x, P_Y, 1.0, h - 5.0, hi, 0.2); c.rect_a(x, P_Y + h - 5.0, w, 1.0, hi, 0.45); c.round(x, P_Y + h - 4.0, w, 4.0, foot(h), hi, 0.12); }
+        } else {
+            for (j, a) in [0.35, 0.2, 0.1].into_iter().enumerate() { c.rect_a(x, P_Y + j as f32 * 2.0, w, 2.0, lo, a); }
+            if !flat { c.rect_a(x, P_Y, 1.0, h - 4.0, hi, 0.18); c.rect_a(x, P_Y + h - 5.0, w, 1.0, hi, 0.3); c.round(x, P_Y + h - 4.0, w, 4.0, foot(h), lo, 0.35); }
+        }
     };
     for (i, m) in whites.iter().enumerate() {
         let x = P_X + i as f32 * wk;
-        paint(c, *m, x, P_Y, wk - 1.0, P_H, kw);
-        band(c, *m, x, wk - 1.0);
+        paint(c, *m, x, wk - 1.0, P_H, kw, P_Y + P_H - 17.0);
+        band(c, *m, x, wk - 1.0, kw);
+        shade(c, *m, x, wk - 1.0, P_H);
         if pc_of(*m) == 0 { c.text(&format!("C{}", oct_of(*m)), x + wk / 2.0, P_Y + P_H - 9.0, Face::B9, lab, Align::Center); }
     }
     for m in P_LO..=P_HI {
         if !is_black(m) { continue; }
         let bw = wk * 0.62; let x = key_x(m) - bw / 2.0 - 0.5;
-        c.rect(x - 1.0, P_Y, bw + 2.0, P_BH + 1.0, sep);
-        paint(c, m, x, P_Y, bw, P_BH, kb);
-        band(c, m, x, bw);
+        c.round(x - 1.0, P_Y, bw + 2.0, P_BH + 1.0, [0.0, 0.0, FOOT + 1.0, FOOT + 1.0], sep, 1.0);
+        paint(c, m, x, bw, P_BH, kb, P_Y + P_BH - 8.0);
+        band(c, m, x, bw, kb);
+        shade(c, m, x, bw, P_BH);
     }
+    super::touches::felt(c, P_X, P_Y - 2.0, P_W, 2.0);
     // a multisample's zones and velocity layers (SOUNDS on the multi sound, its browser)
     super::multi::piano_overlay(c, app);
     if app.focus == Focus::Pattern {
-        // the note at the cursor: a filled marker over its number's key, an outlined one over the MIDI note sent
-        if let (Some(n), Some(p)) = (app.note_at(), app.sent_pitch()) {
-            let cl = track_color(app, app.cur_v);
-            let mid = |m: i32| if is_black(m) { key_x(m) } else { key_x(m) + wk / 2.0 };
-            let tri = |c: &mut Canvas, m: i32, s: f32, cl: Color| { let xm = mid(m); c.triangle([(xm - s, P_Y - 3.0 - 1.5 * s), (xm + s, P_Y - 3.0 - 1.5 * s), (xm, P_Y - 3.0)], cl); };
-            if (P_LO..=P_HI).contains(&p) && p != n.midi {
-                let (xm, y0, y1) = (mid(p), P_Y - 9.0, P_Y - 3.0);
-                c.line(xm - 4.5, y0, xm + 4.5, y0, 1.4, cl); c.line(xm - 4.5, y0, xm, y1, 1.4, cl); c.line(xm + 4.5, y0, xm, y1, 1.4, cl);
+        // the note at the cursor: a filled marker over its number's key, an outlined one over the MIDI note sent; smaller
+        // ones over the rest of its chord group
+        let mid = |m: i32| if is_black(m) { key_x(m) } else { key_x(m) + wk / 2.0 };
+        let hat = |c: &mut Canvas, n: i32, p: i32, cl: Color, s: f32| {
+            if (P_LO..=P_HI).contains(&p) && p != n {
+                let (xm, y0, y1, o) = (mid(p), P_Y - 3.0 - 1.5 * s, P_Y - 3.0, s + 0.5);
+                c.line(xm - o, y0, xm + o, y0, 1.4, cl); c.line(xm - o, y0, xm, y1, 1.4, cl); c.line(xm + o, y0, xm, y1, 1.4, cl);
             }
-            if (P_LO..=P_HI).contains(&n.midi) { tri(c, n.midi, 4.0, cl); }
+            if (P_LO..=P_HI).contains(&n) { let xm = mid(n); c.triangle([(xm - s, P_Y - 3.0 - 1.5 * s), (xm + s, P_Y - 3.0 - 1.5 * s), (xm, P_Y - 3.0)], cl); }
+        };
+        for n in written.iter().filter(|n| n.at == CursorAt::Column && n.track != app.cur_v) { hat(c, n.rel, n.sent, track_color(app, n.track), 3.0); }
+        if let (Some(n), Some(p)) = (app.note_at().filter(|_| !app.perform || app.song.audible(app.cur_v)), app.sent_pitch()) {
+            hat(c, n.midi, p, track_color(app, app.cur_v), 4.0);
         }
     }
 }

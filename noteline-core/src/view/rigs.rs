@@ -29,7 +29,7 @@ pub(super) fn draw_rig(c: &mut Canvas, app: &App, k: usize) {
         let here = r == row;
         match r {
             RigRow::Inst => {
-                c.rect(24.0, y - 8.0, 4.0, 16.0, colour);
+                c.bar(24.0, y - 8.0, 4.0, 16.0, colour);
                 let name = if rig.own.on { Some(crate::rig::OWN_NAME.to_uppercase()) } else { rig.chain.first().filter(|p| p.is_instrument()).map(|p| p.name.to_uppercase()) };
                 let name = match rig.patch { Some(k) if !rig.own.on => Some(rig.patch_name(k).to_uppercase()), _ => name };
                 let shown = clip_text(c, name.as_deref().unwrap_or("none yet"), Face::B13, 158.0);
@@ -46,12 +46,12 @@ pub(super) fn draw_rig(c: &mut Canvas, app: &App, k: usize) {
                 if is_switch(p.key) { switch(c, 200.0, y, v >= 0.5, if p.key == "mute" { col::MUTE } else { colour }); }
                 else {
                     c.text(&p.show(v), 200.0, y, Face::B13, if v == p.default || p.key == "reverb" && !rig.main || p.key == "duck" && !rig.can_duck() { col::DIM } else { col::TEXT }, Align::Right);
-                    c.rect(40.0, y + 10.0, 160.0, 1.0, col::GUIDE);
+                    c.bar(40.0, y + 10.0, 160.0, 1.0, col::GUIDE);
                     let (a, b) = (p.place(p.default), p.place(v));
-                    c.rect(40.0 + 160.0 * a.min(b), y + 9.5, (160.0 * (b - a).abs()).max(1.0), 2.0, colour);
+                    c.bar(40.0 + 160.0 * a.min(b), y + 9.5, (160.0 * (b - a).abs()).max(1.0), 2.0, colour);
                 }
                 if here {
-                    if app.is_held(Act::Edit) { c.rect_a(34.0, y - 11.0, 172.0, 25.0, col::CYAN, 0.15); }
+                    if app.is_held(Act::Edit) { c.bar_a(34.0, y - 11.0, 172.0, 25.0, col::CYAN, 0.15); }
                     c.stroke_rect(34.0, y - 11.0, 172.0, 25.0, col::CYAN);
                 }
             }
@@ -121,13 +121,13 @@ fn draw_now(c: &mut Canvas, app: &App, k: usize, names: &[String]) {
     if ctls.is_empty() { c.text(if KINDS[k].wind { "breath, bend and the other controls show here as you use them" } else { "pedals, bend and the other controls show here as you use them" }, X0, y, Face::R12, col::DIM, Align::Left); y += 26.0; }
     for (n, v) in ctls.iter().take(9) {
         c.text(&control_name(*n), X0, y, Face::R12, col::DIM, Align::Left);
-        c.rect(bx, y - 5.0, bw, 10.0, col::GUIDE);
+        c.bar(bx, y - 5.0, bw, 10.0, col::GUIDE);
         let f = *v as f32 / 127.0;
         if *n == BEND {
             // from the middle
             let m = 64.0 / 127.0;
-            c.rect(bx + bw * f.min(m), y - 5.0, (bw * (f - m).abs()).max(2.0), 10.0, colour);
-        } else { c.rect(bx, y - 5.0, bw * f, 10.0, colour); }
+            c.bar(bx + bw * f.min(m), y - 5.0, (bw * (f - m).abs()).max(2.0), 10.0, colour);
+        } else { c.bar(bx, y - 5.0, bw * f, 10.0, colour); }
         let t = if *n == BEND { format!("{:+}", *v as i32 - 64) } else { v.to_string() };
         c.text(&t, bx + bw + 46.0, y, Face::B13, col::TEXT, Align::Right);
         y += 26.0;
@@ -137,10 +137,10 @@ fn draw_now(c: &mut Canvas, app: &App, k: usize, names: &[String]) {
     let peak = crate::sound::meter(&app.shell.meters, ch);
     let db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
     c.text("LEVEL", X0, y, Face::R12, col::DIM, Align::Left);
-    c.rect(bx, y - 5.0, bw, 10.0, col::GUIDE);
+    c.bar(bx, y - 5.0, bw, 10.0, col::GUIDE);
     let at = |db: f32| bw * ((db.clamp(-48.0, 6.0) + 48.0) / 54.0);
-    c.rect(bx, y - 5.0, at(db), 10.0, if rig.mute { col::BOX_DIM } else { col::LOOP });
-    if db > 0.0 { c.rect(bx + at(0.0), y - 5.0, at(db) - at(0.0), 10.0, col::MUTE); }
-    c.rect(bx + at(0.0), y - 8.0, 1.0, 16.0, col::BOX_DIM);
+    c.bar(bx, y - 5.0, at(db), 10.0, if rig.mute { col::BOX_DIM } else { col::LOOP });
+    if db > 0.0 { c.bar(bx + at(0.0), y - 5.0, at(db) - at(0.0), 10.0, col::MUTE); }
+    c.bar(bx + at(0.0), y - 8.0, 1.0, 16.0, col::BOX_DIM);
     c.text(&if db > -48.0 { format!("{db:.0} dB") } else { "–".into() }, bx + bw + 46.0, y, Face::R12, col::DIM, Align::Right);
 }

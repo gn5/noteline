@@ -116,6 +116,10 @@ impl Default for Route { fn default() -> Route { Route { pass: 1, of: None, jump
 impl Route {
     /// A D.C. / D.S. was taken (repeats play once now).
     pub fn jumped(&self) -> bool { self.jumped.is_some() }
+    /// The sequence changed: the repeat being counted goes with its slot (gone: nothing is counted).
+    pub(crate) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        if let Some(s) = self.of { match map(s as usize) { Some(s) => self.of = Some(s as u32), None => (self.of, self.pass) = (None, 1) } }
+    }
 }
 
 /// The longest route `Song::route` lists (each jump is taken once, each repeat at most `MAX_TIMES` times, so a song
@@ -236,7 +240,7 @@ impl Song {
         self.walk().nth((bar % len) as usize).unwrap_or((0, Route::default()))
     }
     /// The song from its first slot to its end, each slot played with the run state on it (at most `ROUTE_MAX` bars).
-    fn walk(&self) -> impl Iterator<Item = (usize, Route)> + '_ {
+    pub(crate) fn walk(&self) -> impl Iterator<Item = (usize, Route)> + '_ {
         let mut r = Route::default();
         let mut s = self.enter(0, &mut r);
         std::iter::from_fn(move || { let x = s?; let here = r; s = self.next_slot(x, &mut r); Some((x, here)) }).take(ROUTE_MAX)

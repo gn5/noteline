@@ -19,7 +19,7 @@ use noteline_core::sound::drum_name as hit_name;
 /// A sounding hit; `dm` / `tm`: its articulation's decay and tuning (× the kind's), `click` a transient on top.
 #[derive(Clone, Copy, Default)]
 /// `cg`: its level while CHOKE cuts it short (1 until another cymbal comes, then falling fast).
-struct Hit { on: bool, kind: usize, var: usize, t: f32, vel: f32, p: [f32; 3], ph: [f32; 6], bq: [Biquad; 2], age: u64, dm: f32, tm: f32, click: f32, choked: bool, cg: f32 }
+struct Hit { on: bool, kind: usize, var: usize, n: u32, t: f32, vel: f32, p: [f32; 3], ph: [f32; 6], bq: [Biquad; 2], age: u64, dm: f32, tm: f32, click: f32, choked: bool, cg: f32 }
 
 /// A hit still to come (a flam's or drag's): samples to wait, its note, velocity, decay, tuning, click.
 #[derive(Clone, Copy, Default)]
@@ -158,7 +158,7 @@ impl Kit {
             self.over[o] = self.hits[i];
         }
         let h = &mut self.hits[i];
-        *h = Hit { on: true, kind, var, t: 0.0, vel, p: [0.0; 3], ph: h.ph, bq, age: self.clock, dm, tm, click, choked: false, cg: 1.0 };
+        *h = Hit { on: true, kind, var, n: 0, t: 0.0, vel, p: [0.0; 3], ph: h.ph, bq, age: self.clock, dm, tm, click, choked: false, cg: 1.0 };
     }
     pub fn silence(&mut self) { for h in self.hits.iter_mut().chain(&mut self.over) { h.on = false; } self.later = [Later::default(); 8]; }
     pub fn active(&self) -> bool { self.hits.iter().chain(&self.over).any(|h| h.on) || self.later.iter().any(|l| l.vel > 0.0) }
@@ -187,7 +187,7 @@ impl Kit {
             echo += s * ks.delay[h.kind];
             let (a, b) = pan_gains(PAN[h.kind]);
             l += s * a; r += s * b; send += s * SEND[h.kind];
-            h.t += 1.0 / sr;
+            h.n += 1; h.t = h.n as f32 / sr;
             if h.t > life { h.on = false; }
         }
         let (a, b) = self.echo.tick(echo, echo, crate::params::delay_secs(ks.delay_beats, ks.delay_free, beat), ks.delay_fb, sr, ks.delay_mode);
@@ -215,9 +215,13 @@ pub(crate) fn body(kind: usize) -> (f32, f32, f32) {
     }
 }
 
+/// White noise a sample is spread up to half the rate: as loud where it is heard at any rate as at 48 kHz.
+fn noise_level(sr: f32) -> f32 { (sr / 48000.0).sqrt() }
+
 /// One sample of a hit (before its velocity and level), and how long it lasts in all.
 fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
     let (t, v) = (h.t, h.var);
+    let nk = noise_level(sr);
     // the kind's TUNE (a ratio) and DECAY (a factor), and the hit's articulation's
     let (tn, dc) = (ks.tune[h.kind] * h.tm, ks.decay[h.kind] * h.dm);
     let [b0, b1] = &mut h.bq;
@@ -233,7 +237,7 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
             let d = 0.3 * dc * dec;
             let body = sweep(&mut h.p[0], t, f * tn, depth * ks.kick_punch, tau, sr) * env(t, d);
             h.p[1] = (h.p[1] + 3200.0 * tn / sr).fract();
-            let c = (nz.next() * 0.5 + (h.p[1] * TAU).sin() * 0.5) * env(t, 0.0025);
+            let c = ((nz.next() * nk) * 0.5 + (h.p[1] * TAU).sin() * 0.5) * env(t, 0.0025);
             (sat((body + c * click) * drive) * 0.6, (d * 4.0).max(0.15))
         }
         // stick: wood and rim, short resonant clicks
@@ -251,7 +255,7 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
             let (st, sd) = (tn, 0.16 * dc);
             let (f1, f2, bd, nd, nl) = [(150.0, 260.0, 0.07, 1.5, 0.9), (185.0, 330.0, 0.045, 1.0, 0.9), (480.0, 920.0, 0.05, 0.6, 0.8), (0.0, 0.0, 0.0, 0.8, 0.5)][v];
             let body = if f1 > 0.0 { sine(t, f1 * st) * 0.6 * env(t, bd) + sine(t, f2 * st) * 0.35 * env(t, bd * 0.6) } else { 0.0 };
-            let n = b1.run(b0.run(nz.next())) * env(t, sd * nd) * nl * ks.snare_snap * if v == 3 { att(t, 0.008) } else { 1.0 };
+            let n = b1.run(b0.run(nz.next() * nk)) * env(t, sd * nd) * nl * ks.snare_snap * if v == 3 { att(t, 0.008) } else { 1.0 };
             let g = if v == 2 { 1.6 } else { 1.3 };
             (sat((body + n) * g) * if v == 3 { 0.9 } else { 0.7 }, (sd * nd * 4.5).max(0.3))
         }
@@ -263,7 +267,7 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
             for k in 0..bursts { let tk = t - k as f32 * gap; if tk >= 0.0 { e = e.max(env(tk, 0.004)); } }
             let tl = t - gap * (bursts - 1) as f32;
             if tl > 0.0 { e = e.max(0.5 * env(tl, tail)); }
-            let n = b1.run(b0.run(nz.next())) * e * 2.2;
+            let n = b1.run(b0.run(nz.next() * nk)) * e * 2.2;
             let s = if v == 2 { n + sine(t, 2200.0 * tn) * 0.4 * env(t, 0.02) } else { n };
             (sat(s) * 0.8, gap * bursts as f32 + tail * 6.0)
         }
@@ -271,17 +275,17 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
         4 => {
             let (f, dm) = [(65.0, 1.3), (95.0, 1.0), (125.0, 0.9), (160.0, 0.8)][v];
             let d = 0.38 * dc * dm;
-            let s = sweep(&mut h.p[0], t, f * tn, 0.5, 0.05, sr) * env(t, d) * 0.8 + nz.next() * env(t, 0.01) * 0.1;
+            let s = sweep(&mut h.p[0], t, f * tn, 0.5, 0.05, sr) * env(t, d) * 0.8 + (nz.next() * nk) * env(t, 0.01) * 0.1;
             (s, d * 4.0)
         }
         // conga / bongo / timbale: a short sine with a slap; the timbale rings metallic
         5 => {
             let tt = tn;
             let s = match v {
-                3 => (sine(t, 600.0 * tt) * 0.35 + sine(t, 1040.0 * tt) * 0.2) * env(t, 0.3 * dc) + nz.next() * env(t, 0.006) * 0.3,
+                3 => (sine(t, 600.0 * tt) * 0.35 + sine(t, 1040.0 * tt) * 0.2) * env(t, 0.3 * dc) + (nz.next() * nk) * env(t, 0.006) * 0.3,
                 _ => {
                     let (f, d) = [(190.0, 0.22), (280.0, 0.18), (420.0, 0.1)][v];
-                    sweep(&mut h.p[0], t, f * tt, 0.25, 0.012, sr) * env(t, d * dc) * 0.55 + nz.next() * env(t, 0.004) * 0.2
+                    sweep(&mut h.p[0], t, f * tt, 0.25, 0.012, sr) * env(t, d * dc) * 0.55 + (nz.next() * nk) * env(t, 0.004) * 0.2
                 }
             };
             (s, 1.2 * dc.max(1.0))
@@ -289,8 +293,8 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
         // ride: the metal low and long; the bell with two clear tones; the ping dry
         6 => {
             let s = match v {
-                0 => b0.run(metal(&mut h.ph, 1.05 * tn, sr) * 0.6 + nz.next() * 0.6) * env(t, 1.6 * dc) * att(t, 0.003) * 0.32,
-                1 => b0.run(metal(&mut h.ph, 1.05 * tn, sr) * 0.6 + nz.next() * 0.25) * env(t, 0.9 * dc) * 0.3 + sine(t, 2650.0 * tn) * env(t, 0.25 * dc) * 0.1,
+                0 => b0.run(metal(&mut h.ph, 1.05 * tn, sr) * 0.6 + (nz.next() * nk) * 0.6) * env(t, 1.6 * dc) * att(t, 0.003) * 0.32,
+                1 => b0.run(metal(&mut h.ph, 1.05 * tn, sr) * 0.6 + (nz.next() * nk) * 0.25) * env(t, 0.9 * dc) * 0.3 + sine(t, 2650.0 * tn) * env(t, 0.25 * dc) * 0.1,
                 2 => b0.run(metal(&mut h.ph, 1.7 * tn, sr) * 0.35 + sine(t, 1180.0 * tn) * 0.45 + sine(t, 2720.0 * tn) * 0.25) * env(t, 1.3 * dc) * att(t, 0.001) * 0.35,
                 _ => b0.run(metal(&mut h.ph, 1.2 * tn, sr) * 0.4) * env(t, 0.4 * dc) * 0.3 + sine(t, 3100.0 * tn) * env(t, 0.5 * dc) * 0.12,
             };
@@ -299,7 +303,7 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
         // hi-hat: closed, open, half-open; the pedal a soft chick
         7 => {
             let dec = [0.018, 0.04, 0.32, 0.112][v] * dc;
-            let x = metal(&mut h.ph, 1.6 * tn, sr) * 0.7 + nz.next() * 0.5;
+            let x = metal(&mut h.ph, 1.6 * tn, sr) * 0.7 + (nz.next() * nk) * 0.5;
             (b1.run(b0.run(x)) * env(t, dec) * if v == 0 { 0.3 } else { 0.5 }, dec * 6.0)
         }
         // shaker / tambourine: noise with a soft attack; the tambourine with jingles
@@ -307,13 +311,13 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
             let (a, d, jingle) = [(0.025, 0.12, 0.0), (0.008, 0.05, 0.0), (0.001, 0.18, 0.6), (0.003, 0.5, 0.6)][v];
             let d = d * dc;
             let trem = if v == 3 { 0.65 + 0.35 * (t * 14.0 * TAU).sin() } else { 1.0 };
-            let x = nz.next() * 0.6 + metal(&mut h.ph, 2.3 * tn, sr) * jingle;
+            let x = (nz.next() * nk) * 0.6 + metal(&mut h.ph, 2.3 * tn, sr) * jingle;
             (b1.run(b0.run(x)) * env(t, d) * att(t, a) * trem * 0.7, d * 6.0)
         }
         // china: metal and noise driven hard; the stack short and trashy
         9 => {
             let (m, len, drive) = [(1.3, 1.8, 2.5), (1.42, 1.3, 2.5), (1.9, 0.5, 2.5), (1.6, 0.15, 3.5)][v];
-            let x = metal(&mut h.ph, m * tn, sr) * 0.6 + nz.next() * 0.7;
+            let x = metal(&mut h.ph, m * tn, sr) * 0.6 + (nz.next() * nk) * 0.7;
             let e = env(t, dc * len) * att(t, 0.002);
             (b1.run(sat(b0.run(x) * drive)) * e * 0.3, dc * len * 6.0)
         }
@@ -333,7 +337,7 @@ fn voice(h: &mut Hit, ks: &KitSet, nz: &mut Noise, sr: f32) -> (f32, f32) {
         // crash: metal and noise between a high- and a low-pass; the splash small; the choked one stopped short
         _ => {
             let (m, len) = [(1.15, 1.8), (1.27, 1.0), (1.9, 0.4), (1.27, 1.0)][v];
-            let x = metal(&mut h.ph, m * tn, sr) * 0.5 + nz.next() * 0.8;
+            let x = metal(&mut h.ph, m * tn, sr) * 0.5 + (nz.next() * nk) * 0.8;
             let mut e = env(t, dc * len) * att(t, 0.002);
             if v == 3 && t > 0.12 { e *= env(t - 0.12, 0.02); }
             (b1.run(b0.run(x)) * e * 0.45, if v == 3 { 0.4 } else { dc * len * 5.0 })

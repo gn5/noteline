@@ -78,7 +78,7 @@ fn run(seed: u64, len: usize, draw: bool) {
                 0 => app.layout = [Layout::Columns, Layout::Bars, Layout::Overview, Layout::Drums][r.n(4) as usize],
                 1 => app.song.bars_shown = 1 + r.n(4) as u32,
                 2 => app.seam = !app.seam,
-                3 => app.names = !app.names,
+                3 => { app.names = !app.names; app.signs = app.names != app.score; }
                 4 => app.song.transpose = r.n(49) as i32 - 24,
                 5 | 6 => app.ring = r.n(7) as usize,              // play mode's STOP
                 _ => app.paper = !app.paper,

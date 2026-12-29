@@ -43,6 +43,8 @@ pub const NO_SMP: SmpSet = SmpSet { on: false, tune: 0.0, start: 0.0, end: 1.0, 
 
 /// The fades that keep a start or a stop inside the sound from clicking (seconds).
 const DECLICK: f64 = 0.002;
+/// What a voice was at when its sample was cut (struck again, its loop's crossfade let go of) fades out in this long, seconds.
+const TAIL: f32 = 0.006;
 
 /// What one voice plays now.
 #[derive(Clone, Copy, Debug, Default)]
@@ -57,6 +59,11 @@ pub struct SmpVoice {
     pub begin: f64, pub stop: f64, pub ls: f64, pub le: f64, pub xf: f64, pub loops: bool, pub keep: bool,
     /// frames read since the strike (the fade-in)
     pub n: f64, pub fade_in: bool,
+    /// its last sample, whether it looped then, what is left of a cut one, and how much of its fade is left (1..0)
+    last: (f32, f32), looped: bool, tail: (f32, f32), left: f32,
+    /// the voice's envelope now (its voice says), and as it was when the sample was struck over (0: not): what is left of the old
+    /// note keeps its own level while the envelope climbs again
+    pub env: f32, cut_env: f32,
 }
 
 /// The note `n`'s frequency against which a zone's `center` key is the recorded pitch.
@@ -86,6 +93,22 @@ pub fn bounds(slot: &Slot, set: &SmpSet) -> (Part, bool) {
 }
 
 impl SmpVoice {
+    /// Struck while it still sounded: where it was goes on under the new sample for a moment (`g`: the old note's level over the new).
+    pub fn cut_from(&mut self, old: &SmpVoice, g: f32) {
+        if old.on { (self.tail, self.left, self.last, self.cut_env) = ((old.last.0 * g, old.last.1 * g), 1.0, old.last, old.env); }
+    }
+    /// `out` over what is left of a cut one, which goes to nothing.
+    #[inline]
+    fn over_tail(&mut self, mut out: (f32, f32), sr: f32) -> (f32, f32) {
+        if self.left > 0.0 {
+            let w = self.left * self.left * (3.0 - 2.0 * self.left);
+            let w = if self.cut_env > 0.0 { w * (self.cut_env / self.env.max(1e-4)).min(1.0) } else { w };
+            out = (out.0 + self.tail.0 * w, out.1 + self.tail.1 * w);
+            self.left -= 1.0 / (TAIL * sr);
+        }
+        self.last = out;
+        out
+    }
     /// Pick the sample for `note` at `vel` (0..1): its zone, layer and which of its samples by ROBIN. `turn` is the
     /// channel's round-robin state (a count, and the last sample + 1 in its high half), `rnd` a random -1..1.
     pub fn strike(&mut self, m: &Multi, note: u8, vel: f32, set: &SmpSet, turn: &mut u32, rnd: f32) {
@@ -109,13 +132,13 @@ impl SmpVoice {
         // a start inside the sound fades in (reverse always starts inside it)
         let fade_in = set.reverse || begin > 0.0;
         *self = SmpVoice { on: true, zone: z as u16, layer: l as u16, slot: s as u16, pos: if set.reverse { stop - 1.0 } else { begin }, note,
-            released: false, done: false, begin, stop, ls, le, xf, loops, keep, n: 0.0, fade_in };
+            released: false, done: false, begin, stop, ls, le, xf, loops, keep, n: 0.0, fade_in, ..SmpVoice::default() };
     }
 
     /// One stereo sample at pitch `freq` (Hz, the note's with everything that bends it) for output rate `sr`.
     #[inline]
     pub fn tick(&mut self, m: &Multi, freq: f32, set: &SmpSet, sr: f32) -> (f32, f32) {
-        if !self.on || self.done { return (0.0, 0.0); }
+        if !self.on || self.done { return if self.left > 0.0 { self.over_tail((0.0, 0.0), sr) } else { (0.0, 0.0) }; }
         let Some(slot) = m.zones.get(self.zone as usize).and_then(|z| z.layers.get(self.layer as usize)).and_then(|l| l.slots.get(self.slot as usize)) else { return (0.0, 0.0) };
         let z = &m.zones[self.zone as usize];
         let a = &slot.audio;
@@ -143,6 +166,10 @@ impl SmpVoice {
         let left = if set.reverse { self.pos - self.begin } else { self.stop - self.pos };
         if !looping && left < fr { g *= (left / fr).max(0.0); }
         if g < 1.0 { out = (out.0 * g as f32, out.1 * g as f32); }
+        // let go inside the loop's crossfade: its other half goes at once, so what is missing fades out
+        if self.looped && !looping && xf > 0.0 { (self.tail, self.left, self.cut_env) = ((self.last.0 - out.0, self.last.1 - out.1), 1.0, 0.0); }
+        self.looped = looping;
+        out = self.over_tail(out, sr);
         self.n += step;
         if set.reverse {
             self.pos -= step;

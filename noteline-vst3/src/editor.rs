@@ -18,6 +18,7 @@ impl noteline_mac::Host for PluginHost {
     fn with_app(&self, f: &mut dyn FnMut(&mut App, f64)) {
         let mut s = lock(&self.0);
         let now = s.now();
+        s.app.shell.asleep = s.asleep();
         f(&mut s.app, now);
     }
     // Cmd+Z / C / V are ours; Cmd+S stays the host's (it saves the project, which holds the song)
@@ -106,8 +107,8 @@ unsafe fn key_down(v: &mut View, ch: u16, code: i16, mods: i16) -> TResult {
     let Some(tv) = v.tv.as_ref() else { return kResultFalse };
     if tv.native_keys() { return kResultFalse; }
     let Some(k) = host_key(ch, code) else { return kResultFalse };
-    // Cmd+key: only undo / redo / copy / paste are ours; the rest (Cmd+S saves the project) stays the host's
-    if mods & kCommandKey != 0 && !matches!(k, Key::Z | Key::C | Key::V) { return kResultFalse; }
+    // Cmd+key: only undo / redo (Cmd+Y too) / copy / paste are ours; the rest (Cmd+S saves the project) stays the host's
+    if mods & kCommandKey != 0 && !matches!(k, Key::Z | Key::Y | Key::C | Key::V) { return kResultFalse; }
     tv.key_down(k, Mods { shift: mods & kShiftKey != 0, alt: mods & kAlternateKey != 0, cmd: mods & kCommandKey != 0 }, false);
     kResultTrue
 }

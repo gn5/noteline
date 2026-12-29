@@ -21,7 +21,7 @@ struct Inner {
     /// asked for, not yet loaded (fixed buffers the audio thread writes into)
     wants: [(usize, [u8; PATH_MAX]); WANTS],
     loading: Option<String>,
-    failed: Vec<(String, String)>,
+    failed: Vec<Failed>,
 }
 
 fn bank() -> &'static Mutex<Inner> {
@@ -49,7 +49,7 @@ pub fn start() {
 pub fn get(path: &str) -> Option<Arc<Multi>> {
     let mut b = bank().try_lock().ok()?;
     if let Some(l) = b.loaded.iter().find(|l| l.path == path) { return Some(l.multi.clone()); }
-    if b.failed.iter().any(|(p, _)| p == path) || b.loading.as_deref() == Some(path) || path.len() > PATH_MAX { return None; }
+    if b.failed.iter().any(|f| f.path == path) || b.loading.as_deref() == Some(path) || path.len() > PATH_MAX { return None; }
     if b.wants.iter().any(|(n, buf)| &buf[..*n] == path.as_bytes()) { return None; }
     if let Some(w) = b.wants.iter_mut().find(|(n, _)| *n == 0) { w.1[..path.len()].copy_from_slice(path.as_bytes()); w.0 = path.len(); }
     None
@@ -59,7 +59,7 @@ pub fn get(path: &str) -> Option<Arc<Multi>> {
 pub fn state(path: &str) -> State {
     let b = bank().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(l) = b.loaded.iter().find(|l| l.path == path) { return State::Ready(l.view.clone()); }
-    if let Some((_, e)) = b.failed.iter().find(|(p, _)| p == path) { return State::Failed(e.clone()); }
+    if let Some(f) = b.failed.iter().find(|f| f.path == path) { return State::Failed(f.why.clone()); }
     if b.loading.as_deref() == Some(path) || b.wants.iter().any(|(n, buf)| &buf[..*n] == path.as_bytes()) { return State::Loading; }
     State::None
 }
@@ -74,9 +74,27 @@ pub fn load_now(path: &str) -> Result<Arc<Multi>, String> {
     Ok(m)
 }
 
+/// One that couldn't be loaded, why, and its file and folder as they were then: once either changed (the pack was copied in, or
+/// came back from the trash) it is tried again.
+struct Failed { path: String, why: String, seen: Stamps }
+type Stamps = [Option<std::time::SystemTime>; 2];
+fn stamps(p: &std::path::Path) -> Stamps {
+    let at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    [at(p), p.parent().and_then(at)]
+}
+
 fn run() {
+    let mut looked = std::time::Instant::now();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(15));
+        if looked.elapsed().as_secs_f64() > 0.5 {
+            looked = std::time::Instant::now();
+            let lock = || bank().lock().unwrap_or_else(|e| e.into_inner());
+            let (root, failed): (_, Vec<(String, Stamps)>) = { let b = lock(); (b.root.clone(), b.failed.iter().map(|f| (f.path.clone(), f.seen)).collect()) };
+            // (the disk asked with the bank free)
+            let again: Vec<String> = failed.into_iter().filter(|(p, seen)| stamps(&root.join(p)) != *seen).map(|f| f.0).collect();
+            if !again.is_empty() { lock().failed.retain(|f| !again.contains(&f.path)); }
+        }
         let (want, root) = {
             let mut b = bank().lock().unwrap_or_else(|e| e.into_inner());
             // let go of what nothing has played for a while (the bank the last owner: dropped here, not on the audio thread)
@@ -93,12 +111,13 @@ fn run() {
             b.loading = Some(p.clone());
             (p, b.root.clone())
         };
+        let seen = stamps(&root.join(&want));
         let got = super::load(&root.join(&want)).map(|m| { let v = view_of(&m); (Arc::new(m), Arc::new(v)) });
         let mut b = bank().lock().unwrap_or_else(|e| e.into_inner());
         b.loading = None;
         match got {
             Ok((multi, view)) => b.loaded.push(Loaded { path: want, multi, view, idle_since: None }),
-            Err(e) => b.failed.push((want, e)),
+            Err(e) => b.failed.push(Failed { path: want, why: e, seen }),
         }
     }
 }

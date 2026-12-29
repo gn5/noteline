@@ -368,12 +368,15 @@ fn gather(song: &Song, heard: bool, m: &Meter) -> (Vec<usize>, Vec<Vec<Vec<N>>>)
     let mut per: Vec<Vec<Vec<N>>> = vec![vec![vec![]; cols.len()]; nbars];
     for (ci, &vi) in cols.iter().enumerate() {
         let mut carry: Option<(i32, Tk)> = None;
+        // the root in force, carried from bar to bar (asked for afresh at each note it walked every bar before: a long song's
+        // every edit took as many times longer as it had bars)
+        let (mut root, up) = (song.tracks[vi].root, shift(vi));
         for b in 0..nbars {
             let Some(v) = song.patterns.get(song.seq[b]).and_then(|p| p.get(vi)) else { carry = None; continue };
             let end = m.w(v.end);
-            let notes: Vec<(Tk, Tk, i32)> = v.notes.iter().filter(|(_, n)| !n.is_blank()).map(|(&t, n)| {
-                let (root, _) = song.tonality_at(b, vi, t);
-                (t, n.len, n.midi + root + shift(vi))
+            let notes: Vec<(Tk, Tk, i32)> = v.notes.iter().filter_map(|(&t, n)| {
+                if let (false, (Some(r), _)) = (n.fx.is_empty(), n.tonality_fx()) { root = r; }
+                (!n.is_blank()).then_some((t, n.len, n.midi + root + up))
             }).collect();
             let first = notes.first().map_or(end, |n| m.w(n.0));
             let mut out = vec![];

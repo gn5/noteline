@@ -65,7 +65,15 @@ The first time you open it, a six-step tour on the bottom line shows the basics,
 
 There is also a split view (half of one bar and half of the next) and a light "paper" theme (F+P).
 
-And a score, drawn under any of them. **[Everything it does →](docs/features.md)**: the controller in full, the piano
+### Or almost nothing at all
+
+![The minimal screen: a song playing as coloured symbols on black, nothing else](docs/screenshots/minimal.png)
+
+**Symbols** write each note as a small sign instead of numbers: a coloured shape for the degree, an arch or a bowl for the
+octave, a galaxy for how hard it is played. They take some learning, so a [legend](docs/features.md#symbols) is one step
+away, and the bottom line still gives the numbers. **Minimal** (F+H, or RB + R3) hides everything but the music. Use either or both.
+
+There is a score too, drawn under any of these views. **[Everything it does →](docs/features.md)**: the controller in full, the piano
 (tempo and pedal columns), the sounds, Audio Units, multisamples, sessions, the mixer.
 
 ## Get it
@@ -109,7 +117,7 @@ MIDI files from the files page.
 - **The plugin is tested only in Renoise.** Ableton Live doesn't pass a plugin's notes on, so there the app's MIDI port
   is the way (see [with a DAW](docs/start-here.md#with-a-daw)).
 - **Audio Unit plugins** (your synths and effects) load in the app, not inside the VST3.
-- **One person's project**, version 0.2: expect rough edges, and please [report them](../../issues).
+- **One person's project**, version 0.3: expect rough edges, and please [report them](../../issues).
 
 ## More
 

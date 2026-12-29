@@ -240,14 +240,17 @@ impl Song {
             let end = pat_beats.get(pi).copied().flatten().unwrap_or(song.beats_per_bar) as Tk * 4 * TK;
             for v in p.iter_mut() {
                 v.end = end; v.grid = grid;
-                v.notes.retain(|k, _| *k < end); v.points.retain(|k, _| *k < end);
+                if v.rows.is_empty() || v.rows.windows(2).any(|w| w[1] <= w[0]) { return None; }
+                v.whole(0);
+                v.whole_links();
                 // what is hidden: past the bar, and not empty
                 if let Some(h) = v.hidden.as_mut() {
                     h.grid = grid;
                     let he = h.end;
                     h.rows.retain(|r| *r >= end && *r < he);
-                    h.notes.retain(|k, _| *k >= end && *k < he);
-                    h.points.retain(|k, _| *k >= end && *k < he);
+                    h.rows.sort();
+                    h.rows.dedup();
+                    h.whole(end);
                 }
                 if v.hidden.as_ref().is_some_and(|h| h.end <= end || (h.rows.is_empty() && h.notes.is_empty() && h.points.is_empty() && h.splits.is_empty() && h.links.is_empty())) { v.hidden = None; }
             }

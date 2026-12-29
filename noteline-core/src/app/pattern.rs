@@ -347,10 +347,12 @@ impl App {
     /// The fx kinds map's rows, (name, what each cell puts on the note): TIME, PITCH, TOUCH (`FX_MAP`), then the
     /// articulations the cursor column's instrument plays, five to a row (ART).
     pub fn fx_map_rows(&self) -> Vec<(&'static str, Vec<Fx>)> {
-        let mut rows: Vec<(&'static str, Vec<Fx>)> = FX_MAP.iter().zip(FX_MAP_ROWS).map(|(r, n)| (n, r.iter().map(|k| Fx::new(*k)).collect())).collect();
+        let mut rows: Vec<(&'static str, Vec<Fx>)> = FX_MAP.iter().zip(FX_MAP_ROWS).map(|(r, n)| (n, r.iter().filter(|k| self.fx_kinds().contains(k)).map(|k| Fx::new(*k)).collect())).collect();
         for chunk in self.col_arts(self.cur_v).chunks(5) { rows.push(("ART", chunk.iter().map(|a| Fx { kind: FxKind::Art, val: *a as i32 }).collect())); }
         rows
     }
+    /// The kinds of fx there are here: all, but the key's on RHY (one sound at one pitch; it would shift every chain's hits).
+    fn fx_kinds(&self) -> &'static [FxKind] { if self.inner.is_some() { &FX_KINDS[..FX_KINDS.len() - 1] } else { &FX_KINDS } }
     /// Where an fx sits on the kinds map (an articulation on its own cell; one the instrument doesn't play: nowhere).
     pub fn fx_map_pos(&self, f: &Fx) -> Option<(usize, usize)> {
         self.fx_map_rows().iter().enumerate()
@@ -438,6 +440,7 @@ impl App {
     /// Keys while the cursor is on a note's fx slot (→ from the note): X adds an effect on the "+"
     /// slot; X+←→ its value ±1, X+↑↓ ±10 (a key fx: ←→ root, ↑↓ scale), A+X+↑↓ (Shift) the kind; Z+X or Backspace deletes it.
     pub(super) fn fx_key(&mut self, k: Act, m: Mods, repeat: bool) -> bool {
+        let kinds = self.fx_kinds();
         let Some(i) = self.cur_fx else { return false };
         let has = self.fx_at().is_some();
         let (arts, first_art) = (self.col_arts(self.cur_v), self.first_art(self.cur_v));
@@ -473,8 +476,8 @@ impl App {
                         else { let d = -dy * 10; f.val = fx_step(f, d, lo, hi); }
                     } else {
                         // A+X+↑↓ (Shift): the kind
-                        let j = FX_KINDS.iter().position(|x| *x == f.kind).unwrap_or(0) as i32;
-                        *f = Fx::new(FX_KINDS[(j - dy).rem_euclid(FX_KINDS.len() as i32) as usize]);
+                        let j = kinds.iter().position(|x| *x == f.kind).unwrap_or(0) as i32;
+                        *f = Fx::new(kinds[(j - dy).rem_euclid(kinds.len() as i32) as usize]);
                         if f.kind == FxKind::Ton { f.val = ton_val(track.root, track.scale); }
                         if f.kind == FxKind::Art { f.val = first_art; }
                     }
@@ -661,13 +664,13 @@ impl App {
                 let midi = pick_octave(self.type_ref.unwrap_or_else(|| self.copy_source().midi), pc, force);
                 self.insert_note();
                 let n = self.with_note(|n, _| n.midi = midi).unwrap();
-                self.preview(&n, false, now);
+                self.preview(&self.page_hit().unwrap_or(n), false, now);      // (RHY: every hit is the page's one, whatever was typed)
             }
             Act::Accidental if has_note && !self.note_at().is_some_and(|n| n.is_blank()) => {
                 let n = self.with_note(|n, _| {
                     flip_accidental(n);
                 }).unwrap();
-                self.preview(&n, false, now);
+                self.preview(&self.page_hit().unwrap_or(n), false, now);
             }
             Act::Back => self.pat_anchor = None,
             _ => {}
@@ -743,6 +746,8 @@ impl App {
         let mut order: Vec<i32> = picks.iter().filter(|p| rolled(p)).map(|p| p.1.midi + p.2).collect();
         order.sort();
         if ms < 0 { order.reverse(); }
+        // (rolled: from when the first can be heard, or the output's latency would eat the roll's first steps)
+        let now = if ms != 0 { self.player.soon(now) } else { now };
         for p in picks {
             let at = if ms != 0 && rolled(&p) { order.iter().position(|m| *m == p.1.midi + p.2).unwrap_or(0) as f64 * ms.abs() as f64 / 1000.0 } else { 0.0 };
             let (vi, n, root, k) = p;
@@ -912,19 +917,40 @@ impl App {
         self.slots_seen.clone_from(&self.song.seq);   // a new song: the player starts on it afresh
     }
 
-    /// For each track, the last note starting at or before the cursor's time: its number (as if the
-    /// root were C), the MIDI note it sends (moved up by the root), and whether it starts exactly there.
-    pub fn cursor_notes(&self) -> Vec<Option<(i32, i32, bool)>> {
-        let tc = self.row_time() + self.note_at().map(|n| n.off).unwrap_or(0);
-        (0..self.song.tracks.len()).map(|vi| {
-            let mut best: Option<(Tk, i32, i32)> = None;
-            let base = self.song.tonality_entering(self.view_slot(), vi).0;
-            for (k, n) in self.voice(vi).notes.iter().filter(|(_, n)| !n.is_blank()) {
-                let t = k + n.off;
-                if t <= tc && best.is_none_or(|(bt, _, _)| t > bt) { best = Some((t, n.midi, n.midi + self.voice(vi).root_at(*k, base) + self.song.shift_of(vi))); }
+    /// What the piano shows of the written notes while stopped, a note a column, muted columns out (but the cursor's own
+    /// while editing): those on the cursor's tick, the ones play mode's A plays (the cursor's column with its chord
+    /// group) and the ones only B adds (the others in view); and, in edit mode, the notes before it in view whose written
+    /// length reaches past the cursor. Play mode has none of those: there a note rings or it doesn't.
+    pub fn cursor_notes(&self) -> Vec<CursorNote> {
+        let (slot, here) = (self.view_slot(), self.row_time());
+        let (a, b) = self.group(self.cur_v, here);
+        let view = self.cols_in_view();
+        let mut out = vec![];
+        for vi in 0..self.song.tracks.len() {
+            let mine = (a..=b).contains(&vi);
+            if self.is_cc(vi) || !(mine || view.contains(&vi)) { continue; }
+            if !self.song.audible(vi) && (self.perform || vi != self.cur_v) { continue; }
+            let note = |s: usize, k: Tk, n: &Note, at: CursorAt| {
+                let root = self.song.patterns[self.song.seq[s]][vi].root_at(k, self.song.tonality_entering(s, vi).0);
+                CursorNote { track: vi, rel: n.midi, sent: n.midi + root + self.song.shift_of(vi), at }
+            };
+            if let Some(n) = self.voice(vi).notes.get(&here).filter(|n| !n.is_blank()) {
+                out.push(note(slot, here, n, if mine { CursorAt::Column } else { CursorAt::Tick }));
+                continue;
             }
-            best.map(|(t, r, m)| (r, m, t == tc))
-        }).collect()
+            if self.perform { continue; }
+            // the column's last note before the cursor, in the bars before this one too
+            let mut back = here;                                    // from slot `s`'s start to the cursor
+            for s in (0..=slot).rev() {
+                if s < slot { back += self.song.slot_end(s); }
+                if let Some((k, n)) = self.song.patterns[self.song.seq[s]][vi].notes.range(..if s == slot { here } else { Tk::MAX }).rev().find(|(_, n)| !n.is_blank()) {
+                    if k + n.off + n.len > back { out.push(note(s, *k, n, CursorAt::Held)); }
+                    break;
+                }
+                if back >= MAX_LEN { break; }
+            }
+        }
+        out
     }
     /// What a CC column drives in the built-in sound of its channel: (sound, the setting), if anything.
     pub fn cc_target(&self, track: usize) -> Option<(&'static str, &'static crate::sound::SoundParam)> {
@@ -958,3 +984,17 @@ fn flip_accidental(n: &mut Note) {
 fn fx_step(f: &Fx, d: i32, lo: i32, hi: i32) -> i32 {
     if matches!(f.kind, FxKind::Scl | FxKind::Key) { lo + (f.val - lo + d).rem_euclid(hi - lo + 1) } else { (f.val + d).clamp(lo, hi) }
 }
+/// How a written note stands to the cursor (`App::cursor_notes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorAt {
+    /// On its tick, in its column or that one's chord group.
+    Column,
+    /// On its tick, in another column in view.
+    Tick,
+    /// Begun before it, its written length lasting past it.
+    Held,
+}
+/// A written note the piano shows: its column, its number (as if the root were C), the MIDI note it sends (moved by the root and the
+/// transpose; it may be past 0–127).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorNote { pub track: usize, pub rel: i32, pub sent: i32, pub at: CursorAt }

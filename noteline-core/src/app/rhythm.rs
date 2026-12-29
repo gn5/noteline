@@ -285,6 +285,8 @@ impl App {
     /// The keys and buttons down, the pad and the copy go over to the app that has them now.
     pub(super) fn rhythm_side(&mut self) {
         self.rhythm_sync();
+        let signs = self.signs;
+        if let Some(r) = self.rhythm.as_deref_mut() { r.signs = signs; }
         let want = self.focus == Focus::Rhythm && !self.help.open && !self.sess.open;
         if want == self.rhythm_live || self.rhythm.is_none() { return; }
         self.rhythm_live = want;
@@ -329,6 +331,7 @@ impl App {
     }
     /// The controller's state, whichever app has it now.
     pub(super) fn live_pad(&self) -> &crate::pad::Pad { if self.rhythm_live { self.rhythm.as_ref().map_or(&self.pad, |r| &r.pad) } else { &self.pad } }
+    pub(super) fn live_pad_mut(&mut self) -> &mut crate::pad::Pad { match &mut self.rhythm { Some(r) if self.rhythm_live => &mut r.pad, _ => &mut self.pad } }
     /// Whether the RHY page moves on screen: playback, notes sounding, the cursor's halo.
     pub(super) fn rhythm_moves(&self, now: f64) -> bool {
         self.rhythm_shown().is_some_and(|r| self.play_moves(now) || r.play_moves(now) || r.halo_at.is_some_and(|t| now - t < 1.8))
@@ -359,6 +362,7 @@ impl App {
         i.at = playing.filter(|_| i.follow);
         let Some(p) = i.at.filter(|p| on_bar && *p != r.seq_cur) else { return };
         i.program = p;
+        r.edit_group = None;                                   // (a key held on: what it does to this bar is a step of its own)
         r.seq_cur = p; r.last_slot = p;
         r.pat_anchor = None; r.fx_map = None;
         r.clamp_row();
@@ -441,12 +445,13 @@ impl App {
         let h = hit_note(&self.song);
         for p in 0..self.song.patterns.len().min(NONE + 1) {
             if self.song.patterns[p][0].notes.is_empty() { continue; }
-            let off = |n: &Note| n.is_blank() || n.midi != h.midi || n.vel != h.vel || n.len != h.len;
+            let key_fx = |f: &Fx| matches!(f.kind, FxKind::Ton | FxKind::Key | FxKind::Scl);      // (it would carry into every chain's hits)
+            let off = |n: &Note| n.is_blank() || n.midi != h.midi || n.vel != h.vel || n.len != h.len || n.fx.iter().any(key_fx);
             if p == NONE { self.song.patterns[p][0].notes.clear(); continue; }
             if !self.song.patterns[p][0].notes.values().any(off) { continue; }
             let notes = &mut self.song.patterns[p][0].notes;
             notes.retain(|_, n| !n.is_blank());
-            for n in notes.values_mut() { (n.midi, n.vel, n.len) = (h.midi, h.vel, h.len); }
+            for n in notes.values_mut() { (n.midi, n.vel, n.len) = (h.midi, h.vel, h.len); n.fx.retain(|f| !key_fx(f)); }
         }
     }
     /// What a new hit is, on the page.
@@ -718,10 +723,13 @@ impl App {
         self.to_step(at + n - 1);
         self.seq_anchor = if n > 1 { Some(chain_at(c) + at) } else { None };
     }
-    /// The page's first bar with no hits that no chain plays (after `p`, else from its start).
+    /// The part of the page the cursor is in beside `focus` and the slot: an undo step keeps it.
+    pub(super) fn rhythm_row(&self) -> (Option<RhyRow>, bool) { self.inner.as_ref().map_or((None, false), |i| (i.row, i.on_pages)) }
+    pub(super) fn set_rhythm_row(&mut self, (row, on_pages): (Option<RhyRow>, bool)) { if let Some(i) = self.inner.as_mut() { (i.row, i.on_pages) = (row, on_pages); } }
+    /// The page's first bar with no hits (none hidden past a shorter bar's end either) that no chain plays (after `p`, else from its start).
     fn free_bar(&self, p: usize) -> Option<usize> {
         let first = self.rhythm_page() * PAGE_BARS;
-        (p..first + PAGE_BARS).chain(first..p).find(|q| self.song.patterns[*q][0].notes.is_empty() && !self.song.seq[PROGRAMS..].contains(q))
+        (p..first + PAGE_BARS).chain(first..p).find(|q| pattern_notes(&self.song.patterns[*q]) == 0 && !self.song.seq[PROGRAMS..].contains(q))
     }
     fn bars_key(&mut self, k: Act, repeat: bool) {
         let p = self.seq_cur.min(PROGRAMS - 1);

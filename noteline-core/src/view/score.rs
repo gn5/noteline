@@ -111,24 +111,24 @@ pub(super) fn draw_score(c: &mut Canvas, app: &App, now: f64, playing: Option<(u
     let m = score.meter;
     extras(c, &k, app, &sys, m, top, bottom);
     // the cursor and the playhead: a line through the system at their time
-    // (the cursor's line only while stopped: playing, follow puts the cursor on the playhead's notes, where its cyan
+    // (the cursor's line only while stopped: playing, follow puts the cursor on the playhead's notes, where its
     // line covered the playhead's at every bar's first note)
     if let Some(bp) = sys.bars.iter().find(|b| b.bar == app.view_slot() && playing.is_none()) {
         let x = k.x(bp.x_at(m.w(app.cur_t)));
-        c.rect_a(x - 0.5, top - 2.0 * SP, 1.0, h + 4.0 * SP, col::CYAN, 0.55);
+        c.bar_a(x - 0.5, top - 2.0 * SP, 1.0, h + 4.0 * SP, pattern::CURSOR, 0.7);
     }
     if let Some((s, t)) = playing {
         if let Some(i) = sys.bars.iter().position(|b| b.bar == s) {
             let (bp, next) = (&sys.bars[i], sys.bars.get(i + 1).map(|n| n.x_at(0)));
             let x = k.x(bp.play_x(m.w((t * TK as f64) as Tk), score.bars[s].meter.bar, next));
-            c.rect_a(x - 1.0, top - 2.0 * SP, 2.0, h + 4.0 * SP, col::TEXT, 0.5);
+            c.bar_a(x - 1.0, top - 2.0 * SP, 2.0, h + 4.0 * SP, col::CYAN, 0.7);
         }
     }
     let _ = now;
 }
 
 /// In green (the app's loop colour), over the system without taking room from it: the play locks (brackets through the
-/// staves), the sequence's loop range (a line over its bars), the marks (repeat barlines, endings, Segno, Coda, To Coda,
+/// staves, in their own pale ice), the sequence's loop range (a line over its bars), the marks (repeat barlines, endings, Segno, Coda, To Coda,
 /// Fine, D.C. / D.S.), key changes (a key fx, where it happens), the tempo (the song's at bar 1, a tempo column's points).
 fn extras(c: &mut Canvas, k: &Ctx, app: &App, sys: &layout::System, m: crate::score::Meter, top: f32, bottom: f32) {
     // (heights over the top staff: the loop 6 spaces up, the endings 4.9, the words (keys, Segno, tempo) 2.7)
@@ -160,9 +160,9 @@ fn extras(c: &mut Canvas, k: &Ctx, app: &App, sys: &layout::System, m: crate::sc
             // starts another ending
             let y = top - 4.9 * SP;
             let close = song.mark(bp.bar + 1).ending != 0 && i + 1 < sys.bars.len();
-            c.rect(x0 + 0.2 * SP, y, x1 - x0 - 0.6 * SP, 1.5, g);
-            c.rect(x0 + 0.2 * SP, y, 1.5, 1.6 * SP, g);
-            if close { c.rect(x1 - 0.4 * SP - 1.5, y, 1.5, 1.6 * SP, g); }
+            c.bar(x0 + 0.2 * SP, y, x1 - x0 - 0.6 * SP, 1.5, g);
+            c.bar(x0 + 0.2 * SP, y, 1.5, 1.6 * SP, g);
+            if close { c.bar(x1 - 0.4 * SP - 1.5, y, 1.5, 1.6 * SP, g); }
             let t: String = (0..crate::model::MAX_TIMES).filter(|n| mk.ending & (1 << n) != 0).map(|n| format!("{}. ", n + 1)).collect();
             c.text(t.trim_end(), x0 + 0.7 * SP, y + 0.75 * SP, Face::B9, g, Align::Left);
         }
@@ -239,9 +239,9 @@ fn extras(c: &mut Canvas, k: &Ctx, app: &App, sys: &layout::System, m: crate::sc
         let shown: Vec<usize> = (0..sys.bars.len()).filter(|&i| (a..=b).contains(&sys.bars[i].bar)).collect();
         if let (Some(&f), Some(&l)) = (shown.first(), shown.last()) {
             let (xa, xb) = (k.x(sys.bars[f].x0), k.x(sys.bars[l].x1));
-            c.rect(xa, y, xb - xa, 2.0, g);
-            if sys.bars[f].bar == a { c.rect(xa, y, 2.0, 0.8 * SP, g); }
-            if sys.bars[l].bar == b { c.rect(xb - 2.0, y, 2.0, 0.8 * SP, g); }
+            c.bar(xa, y, xb - xa, 2.0, g);
+            if sys.bars[f].bar == a { c.bar(xa, y, 2.0, 0.8 * SP, g); }
+            if sys.bars[l].bar == b { c.bar(xb - 2.0, y, 2.0, 0.8 * SP, g); }
         }
     }
     // the play locks: a bracket through the staves at their time, its hooks inward (start →, end ←)
@@ -250,10 +250,10 @@ fn extras(c: &mut Canvas, k: &Ctx, app: &App, sys: &layout::System, m: crate::sc
         let Some(i) = place(s) else { continue };
         let x = x_of(i, t);
         let (y0, y1) = (top - 1.2 * SP, bottom + 1.2 * SP);
-        c.rect(x - 1.0, y0, 2.0, y1 - y0, g);
+        c.bar(x - 1.0, y0, 2.0, y1 - y0, col::PLAY_LOCK);
         let hx = if start { x - 1.0 } else { x + 1.0 - 0.8 * SP };
-        c.rect(hx, y0, 0.8 * SP, 2.0, g);
-        c.rect(hx, y1 - 2.0, 0.8 * SP, 2.0, g);
+        c.bar(hx, y0, 0.8 * SP, 2.0, col::PLAY_LOCK);
+        c.bar(hx, y1 - 2.0, 0.8 * SP, 2.0, col::PLAY_LOCK);
     }
 }
 
@@ -431,7 +431,7 @@ fn draw_layer(c: &mut Canvas, k: &Ctx, app: &App, st: usize, clef: Clef, l: &Lay
             let hx = if hi + 1 < e.heads.len() && e.heads[hi + 1].step - h.step == 1 && !s.up && !second { s.x - (HEAD_W - STEM) * SP } else { hx };
             prev = if second { None } else { Some(h.step) };
             let glyph = match e.value { 0 => HEAD_WHOLE, 1 => HEAD_HALF, _ => HEAD_BLACK };
-            c.music(glyph, hx, y[hi], SP, if on(h.vi) { col::CYAN } else { INK });
+            c.music(glyph, hx, y[hi], SP, if on(h.vi) { pattern::CURSOR } else { INK });
             if let Some(a) = h.acc {
                 let g = match a { -2 => DOUBLE_FLAT, -1 => FLAT, 1 => SHARP, 2 => DOUBLE_SHARP, _ => music::NATURAL };
                 let ax = acc_x.min(hx) - (music::advance(g) + 0.25) * SP;

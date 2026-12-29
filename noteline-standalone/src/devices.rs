@@ -86,7 +86,16 @@ pub fn rates(id: DeviceId) -> Vec<f64> {
 }
 pub fn rate(id: DeviceId) -> Option<f64> { get(id, &addr(b"nsrt", GLOBAL)) }
 /// Set the device's rate (for every app using it, as Renoise or Pianoteq do).
-pub fn set_rate(id: DeviceId, r: f64) -> bool { rate(id).is_some_and(|now| (now - r).abs() < 1.0) || set(id, &addr(b"nsrt", GLOBAL), &r) }
+/// The device changes over on its own time: waited for, half a second at most, or the audio would start at the old rate.
+pub fn set_rate(id: DeviceId, r: f64) -> bool {
+    let there = || rate(id).is_some_and(|now| (now - r).abs() < 1.0);
+    if there() { return true; }
+    if !set(id, &addr(b"nsrt", GLOBAL), &r) { return false; }
+    for _ in 0..50 { if there() { return true; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+    false
+}
+/// Every device there is now, by number (cheap: asked twice a second).
+pub fn all() -> Vec<DeviceId> { get_vec(SYSTEM, &addr(b"dev#", GLOBAL)) }
 
 /// Powers of two the device takes, 32 to 2048 frames.
 pub fn buffers(id: DeviceId) -> Vec<u32> {

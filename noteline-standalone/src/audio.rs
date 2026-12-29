@@ -91,6 +91,8 @@ struct Ctx { app: Arc<Mutex<App>>, clock: Instant, synth: Synth, outbox: Arc<Mut
     beside: noteline_synth::Beside,
     /// the app's own sound on the EWI's page
     blown: noteline_synth::Blown,
+    /// the tempo heard now and the beat (quarters; on by itself while stopped), for the Audio Units
+    bpm: f64, beat: f64,
     host: HostClock, lat: f64, stats: Arc<Stats>, midi_offset: Arc<AtomicI64>,
     /// MIDI out not yet handed to the MIDI thread (its queue was busy that moment: it goes with the next block), and
     /// this block's MIDI in, taken from the MIDI-in callback's queue (kept: nothing allocated or freed here).
@@ -146,7 +148,7 @@ impl Audio {
             let ctx = Box::into_raw(Box::new(Ctx { app, clock, rigs, rig_evs: Vec::with_capacity(2048), bus: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]), synth: Synth::new(sr as f32), outbox, sr, evs: Vec::with_capacity(256), spare: vec![0.0; MAX_BLOCK], cpu, live, ext_l: vec![0.0; MAX_BLOCK], ext_r: vec![0.0; MAX_BLOCK],
                 rack: rack.clone(), au_evs: Vec::with_capacity(1024), au_chs, au_owed: false,
                 routes: KeyRoutes::default(), blocks: BlockClock::default(), tr: Transport::new(), beside: noteline_synth::Beside::new(sr as f32, MAX_BLOCK), blown: noteline_synth::Blown::new(sr as f32, MAX_BLOCK),
-                host: timing.host, lat, stats: timing.stats.clone(), midi_offset: timing.midi_offset.clone(),
+                bpm: 120.0, beat: 0.0, host: timing.host, lat, stats: timing.stats.clone(), midi_offset: timing.midi_offset.clone(),
                 out_carry: Vec::with_capacity(4096), live_buf: Vec::with_capacity(1024) }));
             let max = MAX_BLOCK as u32;
             AudioUnitSetProperty(unit, MAX_FRAMES_PER_SLICE, SCOPE_GLOBAL, 0, &max as *const u32 as *const c_void, 4);
@@ -165,10 +167,11 @@ impl Audio {
         self.rack.clone()
     }
     pub fn stop(mut self) {
+        // (the callback first: it would play on beside whoever drives the player next, while the manager finishes)
+        unsafe { AudioOutputUnitStop(self.unit); }
         self.au_run.store(false, Ordering::Relaxed);
         if let Some(t) = self.au_thread.take() { let _ = t.join(); }
         unsafe {
-            AudioOutputUnitStop(self.unit);
             AudioComponentInstanceDispose(self.unit);
             drop(Box::from_raw(self.ctx));
         }
@@ -229,8 +232,11 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
         match app {
             Some(mut a) => {
                 ctx.synth.set_hold(a.player.hold);                 // (CROSSFADE: "hold")
-                ctx.synth.follow(&a.song);
-                ctx.beside.follow(a.rhythm_song());
+                // (the tempo heard now, a tempo column's too: echoes, LFOs and steps in time with it; the plugins ask for it)
+                ctx.bpm = a.player.bpm_at(&a.song, t0);
+                if let Some(b) = a.player.beat_at(t0) { ctx.beat = b; }
+                ctx.synth.follow_at(&a.song, ctx.bpm);
+                ctx.beside.follow(a.rhythm_song(), ctx.bpm);
                 ctx.blown.follow(a.own_playing());
                 ctx.synth.share_meters(&a.shell.meters);           // the MIXER page's meters
                 let (routes, synth) = (&mut ctx.routes, &ctx.synth);
@@ -256,7 +262,8 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
             match ctx.routes.route(&msg, || dest(&ctx.synth, &msg)) {
                 Dest::Au => ctx.au_evs.push((0, msg)),
                 Dest::Synth => ctx.evs.push((0, msg)),
-                Dest::Out => ctx.out_carry.push(MidiEvent { t: now, msg }),   // MIDI thru: at once
+                // MIDI thru: at once (MIDI OUT TIMING, added as it goes out, is for the song's notes)
+                Dest::Out => ctx.out_carry.push(MidiEvent { t: now - ctx.midi_offset.load(Ordering::Relaxed) as f64 * 1e-6, msg }),
             }
         }
         // MIDI out: the MIDI thread sends it on time (its queue busy this moment: handed over with the next block,
@@ -286,6 +293,7 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
     waited += asked.elapsed();
     match rack {
         Some(mut rack) => {
+            rack.at(ctx.bpm, ctx.beat);
             let au_peaks = rack.render(&ctx.au_evs, el, er);
             ctx.au_owed = false;
             for (k, e) in ctx.rigs.iter().enumerate() {
@@ -311,9 +319,135 @@ unsafe fn render_block(ctx: &mut Ctx, ts: *const c_void, n: usize, list: &mut Au
     }
     if mono { for (a, b) in l.iter_mut().zip(r.iter()) { *a = (*a + b) * 0.5; } }
     ctx.evs = evs;
+    ctx.beat += dur * ctx.bpm / 60.0;
     // the share of the block's time the work took (not the wait for the screen): up at once, down slowly
     let load = ((began.elapsed() - waited).as_secs_f64() * ctx.sr / n.max(1) as f64) as f32;
     let was = ctx.cpu.get();
     ctx.cpu.set(if load > was { load } else { was * 0.97 + load * 0.03 });
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    struct Counting;
+    thread_local! { static ON: Cell<bool> = const { Cell::new(false) }; static N_A: Cell<(usize, usize)> = const { Cell::new((0, 0)) }; }
+    fn note(free: bool) {
+        if !ON.try_with(|c| c.get()).unwrap_or(false) { return; }
+        N_A.with(|n| { let (a, f) = n.get(); n.set(if free { (a, f + 1) } else { (a + 1, f) }); });
+    }
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { note(false); System.alloc(l) }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { note(true); System.dealloc(p, l) }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { note(false); System.realloc(p, l, n) }
+    }
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    /// The callback as `start` sets it up, with no device: each block at its own time.
+    struct Rig { ctx: Box<Ctx>, t: f64, n: usize, l: Vec<f32>, r: Vec<f32> }
+    impl Rig {
+        fn new(app: App, n: usize) -> Rig {
+            let sr = 48000.0;
+            let clock = Instant::now();
+            let app = Arc::new(Mutex::new(app));
+            let rigs = app.lock().unwrap().shell.rigs.clone();
+            let rack = Arc::new(Mutex::new(Rack::default()));
+            rack.lock().unwrap().room(sr);
+            rack.lock().unwrap().meters = Some(app.lock().unwrap().shell.meters.clone());
+            let au_chs = rack.lock().unwrap().chs.clone();
+            let ctx = Box::new(Ctx { app, clock, rigs, rig_evs: Vec::with_capacity(2048), bus: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]), synth: Synth::new(sr as f32), outbox: Arc::new(Mutex::new(Vec::with_capacity(8192))), sr, evs: Vec::with_capacity(256), spare: vec![0.0; MAX_BLOCK], cpu: Cpu::default(), bpm: 120.0, beat: 0.0, live: Arc::new(Mutex::new(Vec::with_capacity(1024))), ext_l: vec![0.0; MAX_BLOCK], ext_r: vec![0.0; MAX_BLOCK],
+                rack, au_evs: Vec::with_capacity(1024), au_chs, au_owed: false,
+                routes: KeyRoutes::default(), blocks: BlockClock::default(), tr: Transport::new(), beside: noteline_synth::Beside::new(sr as f32, MAX_BLOCK), blown: noteline_synth::Blown::new(sr as f32, MAX_BLOCK),
+                host: HostClock::new(clock), lat: 0.013, stats: Arc::new(Stats::default()), midi_offset: Arc::new(AtomicI64::new(0)),
+                out_carry: Vec::with_capacity(4096), live_buf: Vec::with_capacity(1024) });
+            Rig { ctx, t: 1.0, n, l: vec![0.0; n], r: vec![0.0; n] }
+        }
+        /// One block; what it allocated and freed.
+        fn block(&mut self) -> (usize, usize) {
+            self.ctx.clock = Instant::now() - Duration::from_secs_f64(self.t);
+            self.t += self.n as f64 / 48000.0;
+            let b = (self.n * 4) as u32;
+            let mut list = AudioBufferList { number_buffers: 2, buffers: [AudioBuffer { number_channels: 1, data_byte_size: b, data: self.l.as_mut_ptr() as *mut c_void }, AudioBuffer { number_channels: 1, data_byte_size: b, data: self.r.as_mut_ptr() as *mut c_void }] };
+            N_A.with(|n| n.set((0, 0)));
+            ON.with(|c| c.set(true));
+            unsafe { render_block(&mut self.ctx, std::ptr::null(), self.n, &mut list) };
+            ON.with(|c| c.set(false));
+            N_A.with(|n| n.get())
+        }
+    }
+    fn app(song: noteline_core::model::Song) -> App {
+        let mut a = App::new(song);
+        a.shell.sound_on = true;
+        (a.shell.sound_params, a.shell.sound_arts, a.shell.shapes) = (noteline_synth::params, noteline_synth::articulations, noteline_synth::SHAPES);
+        let mut rig = noteline_core::rig::Rig::default();
+        rig.own.on = true;
+        a.set_rigs([rig, Default::default()]);
+        a.set_library(std::path::PathBuf::from("../target/tmp/h14_lib"));
+        a
+    }
+
+    /// Random keys on every page while it plays: the callback allocates and frees nothing.
+    #[test]
+    fn random_keys_and_the_callback_never_touches_the_heap() {
+        use noteline_core::{Key, Mods, model::Song};
+        let keys = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Down, Key::Right, Key::D, Key::X, Key::A, Key::G, Key::Enter, Key::Backspace, Key::Escape, Key::Tab, Key::U, Key::P, Key::I, Key::O, Key::Y, Key::F, Key::H,
+            Key::Z, Key::Space, Key::N, Key::M, Key::Comma, Key::Period, Key::V, Key::C, Key::S, Key::B];
+        let mods = [Key::D, Key::X, Key::A, Key::F, Key::V];
+        let seeds: u64 = std::env::var("SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(6);
+        let mut bad = vec![];
+        for seed in 1..=seeds {
+            let song = [Song::drum_demo, Song::showcase, Song::two_five_one, Song::metal_demo, Song::piano_demo_built_in, Song::demo][seed as usize % 6]();
+            let mut rng = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+            let mut r = |m: usize| { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; (rng >> 20) as usize % m };
+            let mut c = Rig::new(app(song), 256);
+            // (the first lock of a mutex allocates on macOS: once each, at the start)
+            drop((c.ctx.outbox.lock(), c.ctx.live.lock()));
+            for e in &c.ctx.rigs { e.play([0xB0, 2, 90]); }
+            for _ in 0..3 { c.block(); }
+            let mut held: Vec<Key> = vec![];
+            for step in 0..400 {
+                let what;
+                {
+                    let arc = c.ctx.app.clone();
+                    let mut a = arc.lock().unwrap();
+                    let now = c.t;
+                    match r(20) {
+                        0..=2 => { let k = mods[r(mods.len())]; what = format!("mod {k:?}"); if let Some(at) = held.iter().position(|h| *h == k) { held.remove(at); a.key_up(k); } else { held.push(k); a.key_down(k, Mods::default(), false, now); } }
+                        3..=15 => { let k = keys[r(keys.len())]; what = format!("{k:?} with {held:?}"); if !held.contains(&k) { for n in 0..1 + r(5) { a.key_down(k, Mods::default(), n > 0, now); } a.key_up(k); } }
+                        16 => { what = "undo".into(); let m = Mods { cmd: true, ..Mods::default() }; a.key_down(Key::Z, m, false, now); a.key_up(Key::Z); }
+                        _ => { what = "play".into(); if !a.player.playing { a.toggle_play(now); } }
+                    }
+                    a.update(now);
+                }
+                if r(4) == 0 { let (k, m) = (r(2), [[0x90, 60 + r(12) as u8, 90], [0x80, 60 + r(12) as u8, 0], [0xB0, 2, r(128) as u8], [0xE0, 0, r(128) as u8]][r(4)]); c.ctx.rigs[k].play(m); c.ctx.live.lock().unwrap().push(m); }
+                // (and the app held by a long key now and then)
+                let arc = c.ctx.app.clone();
+                let busy = (r(12) == 0).then(|| arc.lock().unwrap());
+                for b in 0..r(if busy.is_some() { 60 } else { 12 }) {
+                    let (al, fr) = c.block();
+                    if al + fr > 0 { bad.push(format!("seed {seed} step {step} block {b} after {what}: {al} allocations, {fr} frees")); }
+                }
+            }
+        }
+        for b in bad.iter().take(30) { println!("{b}"); }
+        assert!(bad.is_empty(), "{} blocks touched the heap", bad.len());
+    }
+
+    /// Played on a MIDI keyboard, sent on to the MIDI port: at once, whatever MIDI OUT TIMING is (it is for the song's notes).
+    #[test]
+    fn midi_thru_goes_out_at_once_with_out_timing_later() {
+        let mut c = Rig::new(app(noteline_core::model::Song::demo()), 256);
+        c.ctx.midi_offset.store(20_000, Ordering::Relaxed);
+        c.block();
+        c.ctx.live.lock().unwrap().push([0x9F, 60, 100]);
+        let now = c.t;
+        c.block();
+        let mut q = noteline_core::transport::OutQueue::default();
+        q.extend(c.ctx.outbox.lock().unwrap().drain(..));
+        let due = q.next_due(0.020).expect("sent on");
+        assert!(due < now + 0.006, "the key goes out {:.1} ms after it was taken", (due - now) * 1000.0);
+    }
 }

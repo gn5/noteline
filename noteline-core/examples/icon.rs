@@ -65,7 +65,7 @@ fn paint(x: f32, y: f32, detail: bool, full: bool) -> Rgba {
     let aa = |d: f32| (0.5 - d).clamp(0.0, 1.0);          // coverage of a shape by its distance (in grid units: sampled finely)
     // the beat dots on the left: beat 1 bright, then dimmer
     if detail {
-        for (i, (c, r)) in [(col::BEAT1, 22.0), (col::BEAT2, 14.0), (col::BEAT3, 17.0), (col::BEAT2, 14.0)].iter().enumerate() {
+        for (i, (c, r)) in [(0xf0f0f0, 22.0), (0x686868, 14.0), (0xa6a6a6, 17.0), (0x686868, 14.0)].iter().enumerate() {
             let cy = 236.0 + i as f32 * 140.0;
             px = over(px, rgb(*c), aa((x - 196.0).hypot(y - cy) - r));
         }

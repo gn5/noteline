@@ -92,7 +92,7 @@ impl App {
         self.own_note();
         if self.own_was.as_ref() != Some(self.own()) { self.own_song = self.own_make(); self.own_was = Some(self.own().clone()); }
         // the phrase goes round while its page is open
-        if self.rig_here() != Some(EWI) || self.help.open { if let Some(e) = self.shell.rigs.get(EWI) { if e.round() { e.stop(); } } }
+        if self.rig_here() != Some(EWI) || self.help.open || !self.rigs[EWI].on { if let Some(e) = self.shell.rigs.get(EWI) { if e.round() { e.stop(); } } }
     }
     /// The song the engine plays the EWI's own sound from; None: a plugin plays, or nothing.
     pub fn own_playing(&self) -> Option<&Song> { let r = &self.rigs[EWI]; (r.on && r.own.on && !self.own_names().is_empty()).then_some(&self.own_song) }
@@ -112,10 +112,21 @@ impl App {
     fn own_switch(&mut self, row: usize, on: Option<bool>) {
         let (_, open) = self.own_locked();
         let more: Vec<String> = self.own_open().cloned().collect();
+        let kept = self.own_kept_keys();
         let o = &mut self.rigs[EWI].own;
         if row == OWN_MINE {
             if on.unwrap_or(!o.mine.contains_key(&o.preset)) { let set = o.set.clone(); o.mine.entry(o.preset).or_insert(set); } else { o.mine.remove(&o.preset); }
         } else if on.unwrap_or(open > 0) { o.locks.extend(more); } else { o.locks.clear(); }
+        self.own_let_go(kept);
+    }
+    /// The settings locked now, those that go along with one too.
+    fn own_kept_keys(&self) -> Vec<&'static str> { self.own_params().iter().map(|p| p.key).filter(|k| self.own_kept(k)).collect() }
+    /// Locks came off (`was`: the settings locked before): a sound that keeps its changes has its own back there.
+    fn own_let_go(&mut self, was: Vec<&'static str>) {
+        let gone: Vec<&str> = was.into_iter().filter(|k| !self.own_kept(k)).collect();
+        let o = &mut self.rigs[EWI].own;
+        let Some(mine) = o.mine.get(&o.preset) else { return };
+        for k in gone { match mine.get(k) { Some(v) => { o.set.insert(k.into(), *v); } None => { o.set.remove(k); } } }
     }
 
     /// Another sound: a clean one, or as it was left if it keeps its changes; over that, the settings locked.
@@ -179,9 +190,15 @@ impl App {
             }
             // on the sounds: this one as it came, unless it keeps its changes
             (Act::Delete, None) if !repeat && self.own().mine.contains_key(&self.own().preset) => self.ms_msg = Some((now, "this sound keeps your changes: KEEP IN THIS SOUND off first".into())),
-            (Act::Delete, None) if !repeat => { let o = &mut self.rigs[EWI].own; o.set.retain(|k, _| o.locks.contains(k)); }
+            (Act::Delete, None) if !repeat => { let kept = self.own_kept_keys(); self.rigs[EWI].own.set.retain(|k, _| kept.contains(&k.as_str())); }
             (Act::Link, None) if !repeat => { let o = &mut self.rigs[EWI].own; if !o.stars.remove(&o.preset) { o.stars.insert(o.preset); } }
-            (Act::Link, Some(i)) if !repeat && i > 0 => { let o = &mut self.rigs[EWI].own; let key = OWN_ROWS[i].0; if !o.locks.remove(key) { o.locks.insert(key.into()); } }
+            (Act::Link, Some(i)) if !repeat && i > 0 => {
+                let (kept, key) = (self.own_kept_keys(), OWN_ROWS[i].0);
+                let o = &mut self.rigs[EWI].own;
+                if !o.locks.remove(key) { o.locks.insert(key.into()); }
+                self.own_let_go(kept);
+            }
+            (Act::Hear, _) if !repeat && !self.rigs[EWI].on => self.ms_msg = Some((now, "the EWI is off: ON first".into())),
             (Act::Hear, _) if !repeat => self.own_hear(),
             (Act::Back, _) => { self.rig_page.own_at = None; self.snd.param = None; }
             _ => {}
@@ -237,6 +254,8 @@ impl App {
     }
     /// The phrase ENTER plays (its place in `PHRASES`).
     pub fn own_phrase(&self) -> usize {
+        // (another family picked while it goes round: still the same one)
+        if self.shell.rigs.get(EWI).is_some_and(|e| e.round()) { return self.rig_page.own_round; }
         let played = self.shell.rigs.get(EWI).is_some_and(|e| e.phrase().is_some());
         match self.rig_page.own_phrase {
             Some(0) if !played => 2,
@@ -253,6 +272,7 @@ impl App {
         self.rigs_follow();
         e.wanted.store(true, std::sync::atomic::Ordering::Relaxed);
         let which = self.own_phrase();
+        self.rig_page.own_round = which;
         let ev = match which { 0 => e.phrase().unwrap_or_default(), i => demo(i, self.rigs[EWI].transpose) };
         e.go_round(&ev);
     }

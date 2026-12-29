@@ -72,7 +72,7 @@ fn each_session_comes_back_as_it_was_left() {
     u.load("piano");
     u.app.go_to(Area::Pattern);
     u.app.seq_cur = 1; u.app.last_slot = 1; u.app.cur_v = 1; u.app.set_row(3);
-    u.app.score = true; u.app.names = true; u.app.pre_beats = 3;
+    u.app.score = true; u.app.names = true; u.app.signs = true; u.app.pre_beats = 3;
     u.at(0);
     u.keys(&[Key::D]);
     assert!(u.app.sess.open && u.app.sess.msg.contains("piano"), "{}", u.app.sess.msg);
@@ -82,7 +82,7 @@ fn each_session_comes_back_as_it_was_left() {
     // the loop: on the mixer, hold on, the RHY page's chain 10 along with it, other layout
     u.load("loop");
     u.app.go_to(Area::Pattern);
-    u.app.score = false; u.app.names = false; u.app.layout = Layout::Overview;
+    u.app.score = false; u.app.names = false; u.app.signs = false; u.app.layout = Layout::Overview;
     u.app.toggle_hold(u.now); u.app.toggle_rhythm(u.now);
     u.app.go_to(Area::Rhythm);
     for _ in 0..9 { u.keys(&[Key::P]); }
@@ -97,7 +97,7 @@ fn each_session_comes_back_as_it_was_left() {
     assert!(!u.app.sess.open && u.msg() == "session piano", "{}", u.msg());
     assert_eq!((u.app.song.to_text(), u.app.files.name(), u.app.files.dirty), (piano, "piano".into(), false));
     assert_eq!((u.app.focus, u.app.view_slot(), u.app.cur_v, u.app.cur_s()), (Focus::Pattern, 1, 1, 3));
-    assert_eq!((u.app.score, u.app.names, u.app.pre_beats, u.app.player.hold, u.app.layout), (true, true, 3, false, Layout::Columns));
+    assert_eq!((u.app.score, u.app.names && u.app.signs, u.app.pre_beats, u.app.player.hold, u.app.layout), (true, true, 3, false, Layout::Columns));
     assert!(!u.app.rhythm_save().unwrap().lines().starts_with("rhyon 1"));
     // and the loop
     u.at(9);

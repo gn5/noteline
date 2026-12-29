@@ -13,7 +13,7 @@ pub(super) fn draw_help(c: &mut Canvas, app: &App) {
     let mut tx = 104.0;
     for (i, t) in crate::app::HELP_PAGES.iter().enumerate() {
         let w = c.measure(t, Face::B11) + 14.0;
-        if i == app.help.page { c.rect_a(tx, 18.0, w, 20.0, col::CYAN, 0.15); c.stroke_rect(tx, 18.0, w, 20.0, col::CYAN); }
+        if i == app.help.page { c.bar_a(tx, 18.0, w, 20.0, col::CYAN, 0.15); c.stroke_rect(tx, 18.0, w, 20.0, col::CYAN); }
         c.text(t, tx + 7.0, 28.0, Face::B11, if i == app.help.page { col::TEXT } else { col::DIM }, Align::Left);
         tx += w + 6.0;
     }
@@ -36,7 +36,7 @@ pub(super) fn draw_help(c: &mut Canvas, app: &App) {
         let mut y = TOP;
         for (title, lines) in secs.iter() {
             c.text(title, x, y, Face::B12, col::CYAN, Align::Left);
-            c.rect(x, y + 10.0, right - x, 1.0, col::GUIDE);
+            c.bar(x, y + 10.0, right - x, 1.0, col::GUIDE);
             y += 24.0;
             for (k, d) in lines.iter() {
                 let shown = show_keys(k, keys);
@@ -71,7 +71,7 @@ pub(super) fn draw_help(c: &mut Canvas, app: &App) {
             Some((o, _)) => {
                 let px = x + c.measure(&shown[..o], Face::B12);
                 let w = c.measure(&shown[o..o + 1], Face::B12);
-                if busy { c.rect_a(px - 4.0, s.y - 11.0, w + 8.0, 22.0, col::SOLO, 0.25); }
+                if busy { c.bar_a(px - 4.0, s.y - 11.0, w + 8.0, 22.0, col::SOLO, 0.25); }
                 c.stroke_rect(px - 4.0, s.y - 11.0, w + 8.0, 22.0, if busy { col::SOLO } else { col::CYAN });
             }
             None => c.stroke_rect(x - 4.0, s.y - 11.0, c.measure(&shown, Face::B12) + 8.0, 22.0, col::BOX_DIM),
@@ -92,7 +92,7 @@ pub(super) fn draw_help_pad(c: &mut Canvas) {
     c.rect(cx - 230.0, cy - 10.0, 460.0, 60.0, BODY);
     // shoulders and triggers on top
     let block = |c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, t: &str| {
-        c.rect(x, y, w, h, PART); c.stroke_rect(x, y, w, h, EDGE);
+        c.bar(x, y, w, h, PART); c.stroke_rect(x, y, w, h, EDGE);
         c.text(t, x + w / 2.0, y + h / 2.0, Face::B11, col::TEXT, Align::Center);
     };
     let (lt, rt, lb, rb) = ((cx - 230.0, cy - 160.0), (cx + 150.0, cy - 160.0), (cx - 250.0, cy - 122.0), (cx + 130.0, cy - 122.0));
@@ -104,7 +104,7 @@ pub(super) fn draw_help_pad(c: &mut Canvas) {
     stick(c, ls.0, ls.1); stick(c, rs.0, rs.1);
     // the D-pad
     let dp = (cx - 70.0, cy + 40.0);
-    c.rect(dp.0 - 11.0, dp.1 - 34.0, 22.0, 68.0, PART); c.rect(dp.0 - 34.0, dp.1 - 11.0, 68.0, 22.0, PART);
+    c.bar(dp.0 - 11.0, dp.1 - 34.0, 22.0, 68.0, PART); c.bar(dp.0 - 34.0, dp.1 - 11.0, 68.0, 22.0, PART);
     for (ax, ay) in [(0.0, -26.0), (0.0, 26.0), (-26.0, 0.0), (26.0, 0.0)] { c.disc(dp.0 + ax, dp.1 + ay, 2.5, col::DIM); }
     // A B X Y
     let face = (cx + 150.0, cy - 30.0);
@@ -139,7 +139,7 @@ pub(super) fn draw_help_pad(c: &mut Canvas) {
     label(c, rx, 392.0, true, "X", BX, &["hold + D-pad: select"], (fb[1].1, 392.0));
     c.line(fb[1].1, fb[1].2 + 15.0, fb[1].1, 392.0, 1.0, LINK);
     c.disc(fb[1].1, fb[1].2 + 15.0, 2.5, col::DIM);
-    label(c, rx, 450.0, true, "RIGHT STICK", col::TEXT, &["flick: ← mute  → solo", "↓ mute other views  ↑ all on", "press (R3): the score on / off", "VIEW+R3: the last action again", "R3 held + L3: quit"], (rs.0, rs.1 + 30.0));
+    label(c, rx, 450.0, true, "RIGHT STICK", col::TEXT, &["flick: ← mute  → solo", "↓ mute other views  ↑ all on", "press (R3): the score · RB+R3: minimal", "VIEW+R3: the last action again", "R3 held + L3: quit"], (rs.0, rs.1 + 30.0));
     // the middle buttons: VIEW and MENU over the pad, SHARE under it, so no line crosses a part
     let mid = |c: &mut Canvas, x: f32, y: f32, name: &str, lines: &[&str], to: (f32, f32)| {
         c.text(name, x, y, Face::B13, col::TEXT, Align::Center);
@@ -163,7 +163,7 @@ pub(super) fn draw_help_combos(c: &mut Canvas, cols: &[&[crate::help::Sec]; 3]) 
         let mut y = TOP + 6.0;
         for (title, lines) in secs.iter() {
             c.text(title, x, y, Face::B12, col::CYAN, Align::Left);
-            c.rect(x, y + 10.0, right - x, 1.0, col::GUIDE);
+            c.bar(x, y + 10.0, right - x, 1.0, col::GUIDE);
             y += 24.0;
             for (k, d) in lines.iter() {
                 if !k.is_empty() { c.text(k, x, y, Face::B12, col::TEXT, Align::Left); }
@@ -183,7 +183,7 @@ pub(super) fn draw_help_combos(c: &mut Canvas, cols: &[&[crate::help::Sec]; 3]) 
 fn help_section(c: &mut Canvas, x: f32, right: f32, y: &mut f32, title: &str, title_col: Color, label: Option<&str>, lines: &[(&str, &str)]) {
     let tw = c.text(title, x, *y, Face::B12, title_col, Align::Left);
     if let Some(l) = label { c.text(l, x + tw + 10.0, *y, Face::B12, col::FX, Align::Left); }
-    c.rect(x, *y + 10.0, right - x, 1.0, col::GUIDE);
+    c.bar(x, *y + 10.0, right - x, 1.0, col::GUIDE);
     *y += 24.0;
     for (k, d) in lines {
         let dx = if k.is_empty() { 0.0 } else { crate::help::KEY_W };

@@ -33,6 +33,14 @@ impl App {
         self.ms_msg = Some((self.last_key_at, "score: staves, clefs and octaves automatic".into()));
     }
 
+    /// Minimal on or off (not from the RHY page). What the last key had to say stays: minimal doesn't show it, off shows it again.
+    pub fn toggle_minimal(&mut self, now: f64) {
+        if self.inner.is_some() { return; }
+        if let Some(m) = self.ms_msg.as_mut().filter(|m| m.0 == self.last_key_at) { m.0 = now; }
+        self.last_key_at = now;
+        self.minimal = !self.minimal;
+    }
+
     /// HOLD (keyboard Y, pad Y + L3, the PLAY line's box): a chord held to the end of its loop rings on when it comes round
     /// again (`Player::hold`), while playing too: from the next time round.
     pub fn toggle_hold(&mut self, now: f64) {
@@ -117,6 +125,7 @@ impl App {
                 Field::Cue => { let now = self.last_key_at; self.toggle_cue(now); }
                 Field::Perform => { let now = self.last_key_at; self.toggle_perform(now); }
                 Field::Ring => self.ring = (self.ring as i32 + if dx != 0 { dx } else { -dy }).rem_euclid(RING.len() as i32) as usize,
+                Field::Signs => self.signs = !self.signs,
                 Field::Names => self.names = !self.names,
                 Field::Score => self.score = !self.score,
                 Field::ScoreKey => self.score_written = !self.score_written,

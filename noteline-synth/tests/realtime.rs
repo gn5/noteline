@@ -82,7 +82,7 @@ fn the_rhythm_chain_plays_through_its_own_synth() {
         let mut p = 0.0f32;
         for _ in 0..n {
             let (t0, t1) = (s.t, s.t + N as f64 / SR);
-            s.synth.follow(&s.app.song); b.follow(s.app.rhythm_song());
+            s.synth.follow(&s.app.song); b.follow(s.app.rhythm_song(), s.app.song.bpm);
             s.tr.block(&mut s.app, t0, t1, 0.5 / SR, None, Some(0.01), 0.0, |_| Some(()));
             b.take(s.tr.rhythm(), t0, N);
             s.l.fill(0.0); s.r.fill(0.0);

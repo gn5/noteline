@@ -4,18 +4,15 @@ mod scratch;
 use noteline_core::{app::{Advance, Area, Audition, Field, Key, Mods}, model::Song, pad::Button, view, App, Canvas};
 
 const SCALE: f32 = 2.0;
-/// Where the cursor's box starts on the PLAY line: the first upright as tall as a box's side (a field filled cyan is lower).
+/// Where the cursor's box starts on the PLAY line: its top edge (a field filled cyan is lower).
 fn box_x(a: &App) -> f32 {
     let mut c = Canvas::new(view::W, view::H, SCALE);
     view::draw(&mut c, a, 100.0);
     let cyan = |p: u32| { let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255); g > 0x50 && b > 0x50 && r < g / 2 };
-    let y0 = ((view::PLAY_Y - 16.0) * SCALE) as usize;
-    let tall = |x: &usize| {
-        let (mut run, mut best) = (0, 0);
-        for y in y0..y0 + (32.0 * SCALE) as usize { run = if cyan(c.buf[y * c.w + x]) { run + 1 } else { 0 }; best = best.max(run); }
-        best as f32 >= 21.0 * SCALE
-    };
-    (0..c.w).find(tall).unwrap_or_else(|| panic!("no box for {:?}", a.seq_field)) as f32 / SCALE
+    // its top edge between its round corners, over the top of a filled field
+    let row = |up: f32| ((view::PLAY_Y - up) * SCALE) as usize * c.w;
+    let top = |x: &usize| [13.0, 12.5, 11.0].iter().any(|up| (*x..x + (7.0 * SCALE) as usize).all(|x| x < c.w && cyan(c.buf[row(*up) + x])));
+    (0..c.w).find(top).unwrap_or_else(|| panic!("no box for {:?}", a.seq_field)) as f32 / SCALE
 }
 fn walk(a: &mut App, k: Key) -> Vec<(Field, f32)> {
     let mut seen: Vec<(Field, f32)> = vec![];
@@ -38,7 +35,7 @@ fn the_arrows_go_the_way_the_fields_stand() {
             a.pad_down(Button::LT, 1.0); a.pad_up(Button::LT, 1.0);      // a pad seen: the edit step first on the line
             a.go_to(Area::Play);
             a.ring = 1;
-            (a.perform, a.names, a.score, a.score_written, a.tick_exact) = (true, true, true, true, true);
+            (a.perform, a.signs, a.names, a.score, a.score_written, a.tick_exact) = (true, true, true, true, true, true);
             a.toggle_hold(1.0); a.toggle_cue(1.0);
             a.song.transpose = -12; a.song.bars_shown = 4;
         }
@@ -46,7 +43,7 @@ fn the_arrows_go_the_way_the_fields_stand() {
         for _ in 0..30 { a.key_down(Key::J, Mods::default(), false, 1.0); a.key_up(Key::J); }
         let right = walk(&mut a, Key::Semicolon);
         println!("{right:?}");
-        assert_eq!(right.len(), 19, "every field");
+        assert_eq!(right.len(), 20, "every field");
         for w in right.windows(2) { assert!(w[1].1 > w[0].1 + 4.0, "→ from {:?} at {} to {:?} at {}", w[0].0, w[0].1, w[1].0, w[1].1); }
         let mut left = walk(&mut a, Key::J);
         left.reverse();

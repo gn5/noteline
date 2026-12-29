@@ -207,6 +207,8 @@ impl Cross {
         }
         self.on = any;
     }
+    /// The channels fading out.
+    pub(crate) fn chans(&mut self) -> impl Iterator<Item = &mut Chan> { self.layers.iter_mut().filter(|l| l.on).map(|l| &mut l.c) }
     /// The longest free delay among the layers (`Synth::free_delay`).
     fn free_delay(&self) -> f32 { self.layers.iter().filter(|l| l.on).map(|l| l.c.tone.longest()).fold(0.0, f32::max) }
     /// A message for the sounds on their way out on `ch`: what ends or bends their notes (the new ones aren't theirs).

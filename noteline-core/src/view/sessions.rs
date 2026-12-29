@@ -19,7 +19,8 @@ pub(super) fn draw_sessions(c: &mut Canvas, app: &App) {
     let s = &app.sess;
     let page = s.page();
     let (here, now) = (app.sess_here(), crate::sessions::now());
-    c.rect(X, 0.0, W as f32 - X, Y + PH, col::BG);          // (and the page's headings over it, else cut in two)
+    // (and the page's headings over it, else cut in two; what the pattern has at its edge: numbers left of it, a row under it)
+    c.rect(X - 7.0, 0.0, W as f32 - X + 7.0, Y + PH + 8.0, col::BG);
     c.stroke_rect(X, Y, PW, PH, col::BOX_DIM);
     page_title(c, "SESSIONS", X + 16.0, Y + 20.0);
     // the song open now, and where it is kept
@@ -47,7 +48,7 @@ pub(super) fn draw_sessions(c: &mut Canvas, app: &App) {
             for r in 0..PER_PAGE {
                 let i = p * PER_PAGE + r;
                 let k = if here.is_some_and(|h| h.0 == i) { col::CYAN } else if s.book.slots[i].is_empty() { 0x2e2e2e } else { 0x9a9a9a };
-                c.rect(PAGE_X.0 + PAGE_X.1 - 58.0 + r as f32 * 6.0, y - 4.0, 4.0, 8.0, k);
+                c.bar(PAGE_X.0 + PAGE_X.1 - 58.0 + r as f32 * 6.0, y - 4.0, 4.0, 8.0, k);
             }
         }
         if on { mark(c, SessCol::Pages, p, PAGE_X); }
@@ -58,7 +59,7 @@ pub(super) fn draw_sessions(c: &mut Canvas, app: &App) {
         let mid = y + (ROW_H - 6.0) / 2.0;
         let (x, w) = (SLOT_X.0 + 44.0, SLOT_X.1 - 54.0);
         c.text(&format!("{}", r + 1), SLOT_X.0 + 12.0, mid, Face::B16, if open { col::CYAN } else if on { col::TEXT } else if sl.is_empty() { 0x4a4a4a } else { col::DIM }, Align::Left);
-        if open { c.rect(SLOT_X.0 + 3.0, y + 4.0, 3.0, ROW_H - 14.0, col::CYAN); }
+        if open { c.bar(SLOT_X.0 + 3.0, y + 4.0, 3.0, ROW_H - 14.0, col::CYAN); }
         if let (true, SessCol::Slots, Some(n)) = (on, s.col, held) { letters(c, n, x, mid, Face::B16, w); }
         else if let Some(h) = sl.last() {
             let when = if open { "open".to_string() } else { ago(h.when, now) };
@@ -89,7 +90,7 @@ pub(super) fn draw_sessions(c: &mut Canvas, app: &App) {
         match sl.songs.get(k) {
             Some(h) => {
                 let open = here.is_some_and(|x| x.1 == h.id);
-                if open { c.rect(SONG_X.0 + 3.0, y + 4.0, 3.0, ROW_H - 14.0, col::CYAN); }
+                if open { c.bar(SONG_X.0 + 3.0, y + 4.0, 3.0, ROW_H - 14.0, col::CYAN); }
                 let t = clip_text(c, &h.name(), Face::B13, w);
                 c.text(&t, SONG_X.0 + 12.0, y + 13.0, Face::B13, if on || open { col::TEXT } else { 0xc8c8c8 }, Align::Left);
                 let line = format!("{} · {}", facts(h), if open { "open".into() } else { ago(h.when, now) });
@@ -105,7 +106,7 @@ pub(super) fn draw_sessions(c: &mut Canvas, app: &App) {
     if rows > first + PER_PAGE { c.text("▼", SONG_X.0 + SONG_X.1 - 10.0, top(PER_PAGE) - 2.0, Face::R12, col::DIM, Align::Right); }
     // what to press, or what was done
     let y = Y + PH - 44.0;
-    c.rect(X + 16.0, y - 10.0, PW - 32.0, 1.0, col::GUIDE);
+    c.bar(X + 16.0, y - 10.0, PW - 32.0, 1.0, col::GUIDE);
     let what = match s.col {
         SessCol::Pages => "{D}: its sessions · {D}+↑↓←→ name the page · {X}+{D} no name",
         SessCol::Slots if sl.is_empty() => "{D}: keep the open song here, and your place in it · {D}+↑↓←→ name it · {V}+↑↓ move",
@@ -131,7 +132,7 @@ fn letters(c: &mut Canvas, (name, pos): &(Vec<char>, usize), x: f32, y: f32, f: 
     let first = (pos + 1).saturating_sub(fit);
     for (i, ch) in name.iter().enumerate().skip(first).take(fit) {
         let px = x + (i - first) as f32 * cw;
-        if i == *pos { c.rect(px - 1.0, y - 11.0, cw + 1.0, 22.0, col::CYAN); }
+        if i == *pos { c.bar(px - 1.0, y - 11.0, cw + 1.0, 22.0, col::CYAN); }
         c.text(&ch.to_string(), px, y, f, if i == *pos { col::BG } else { col::TEXT }, Align::Left);
     }
 }

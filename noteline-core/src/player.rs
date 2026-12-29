@@ -45,18 +45,25 @@ pub const ART_XFADE: u8 = 23;
 /// `pre_left`: 16ths of pre-roll still to come after this one starts.
 pub struct StepEvent { pub t: f64, pub slot: usize, pub step: usize, pub pre: bool, pub pre_left: f64,
     /// Where the playhead is at `t` and how far it may glide (16ths): a lock between two 16ths starts or cuts it there.
-    pub from: f64, pub cap: f64 }
-impl StepEvent {
-    /// Where the playhead is at `now` (16ths, gliding from this step towards the next, never past the cut).
-    pub fn at(&self, now: f64, sd: f64) -> f64 { self.from + ((now - self.t) / sd).clamp(0.0, (self.cap - self.from - 1e-3).max(0.0)) }
-}
+    pub from: f64, pub cap: f64,
+    /// Where the playhead is at the time asked for (16ths, gliding from this step towards the next at the tempo heard there,
+    /// never past the cut).
+    pub x: f64 }
 
+/// How long the colour a struck note leaves (`view/touches.rs`) takes to melt away once the note is over, seconds: `sounding` keeps it that long.
+pub const SMEAR: f64 = 1.1;
+/// A short note's colour stays at least this long before it goes.
+pub const SMEAR_MIN: f64 = 0.35;
+/// When the last of a note's colour is gone.
+pub fn smear_end(s: &Sounding) -> f64 { s.t1.max(s.t0 + SMEAR_MIN) + SMEAR }
 /// A note that is (or will be) sounding, for the piano display.
 #[derive(Clone, Copy, Debug)]
 /// `midi` is the note sent; `rel` the note's number as if the root were C (what the screen shows).
 pub struct Sounding { pub midi: i32, pub rel: i32, pub vel: i32, pub t0: f64, pub t1: f64, pub track: usize, pub ch: u8,
     /// Which note of the song it is (slot, time key), for the glow on screen; None for an audition.
-    pub at: Option<(usize, i64)> }
+    pub at: Option<(usize, i64)>,
+    /// The ENTER note (`Latch::id`) it is a hit of; 0: playback struck it. Letting one go never touches the other's.
+    pub latch: u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayMode { BarStart, LoopBar, LoopSeq, Locks, BeforeBar, BeforeCursor }
@@ -75,6 +82,8 @@ impl PlayMode {
 /// run (`at`: the run position of `from`, the run starting at 0) and its number in the run (chance fx differ by pass).
 #[derive(Clone, Copy, Debug)]
 struct Bar { slot: usize, from: Tk, end: Tk, at: Tk, n: u64, full: Tk,
+    /// The end lock is where it stops: the run jumps back to the start lock from here.
+    jumps: bool,
     /// What the key fx of the slots before it set, by column (`Ton`): made with the bar, from the bar before it.
     ton: Ton }
 
@@ -147,10 +156,14 @@ pub struct Player {
     pre_to: Option<usize>,
     segs: Vec<Seg>,
     struck: f64,
+    /// How far the notes went out before the run was put back by its host (`retime` with `dx` < 0): never struck again.
+    put_back: f64,
     pre_steps: f64,
     play_loop: Option<(usize, usize)>,
     /// The sounding state: what struck notes still have to send (hits, bends, note-offs), with what it belongs to.
     pending: Vec<(MidiEvent, Own)>,
+    /// What `pick` found due, with its place in `pending`.
+    picked: Vec<(MidiEvent, u32)>,
     own: Own,
     on_notes: Vec<(u8, u8)>,
     /// Note-offs to drop: a key struck again while it sounded keeps sounding to its later note-off.
@@ -195,6 +208,10 @@ pub struct Player {
     /// The latest `until` handed out by `drain`: what went out may sound up to then, so a stop's note-offs
     /// come no earlier (a note-off sent before its own note-on would leave the note hanging).
     drained: f64,
+    /// The last time it was asked to make ready what comes (`schedule_ahead`).
+    asked: f64,
+    /// By channel: the pedals (CC 64 / 66 / 67: bits 0 / 2 / 3) last handed out down: `stop` lifts them.
+    pedals: [u8; 16],
     /// The song's tempo column plays in this run (`start`; a host's tempo rules when following one: `start_at`), and the
     /// tempo entering the next bar made, if that bar is this slot from its start.
     tempo_on: bool,
@@ -254,11 +271,18 @@ fn due_of(e: MidiEvent, on: &mut Vec<(u8, u8)>, stale: &mut Vec<(u8, u8)>, due: 
     }
 }
 
+/// A pedal's CC noted in `down` (`Player::pedals`).
+fn pedal_of(e: &MidiEvent, down: &mut [u8; 16]) {
+    if e.msg[0] & 0xF0 != 0xB0 || !is_pedal(e.msg[1]) { return; }
+    let (d, bit) = (&mut down[(e.msg[0] & 15) as usize], 1 << (e.msg[1] - 64));
+    if e.msg[2] > 0 { *d |= bit; } else { *d &= !bit; }
+}
+
 impl Player {
     /// A player with room for a busy song's events, so playback allocates nothing on the audio thread.
     pub fn new() -> Player {
         let mut p = Player::default();
-        p.pending.reserve(4096); p.sounding.reserve(1024); p.on_notes.reserve(256); p.stale_offs.reserve(256);
+        p.pending.reserve(16384); p.picked.reserve(4096); p.sounding.reserve(1024); p.on_notes.reserve(256); p.stale_offs.reserve(256);
         p.bars.reserve(64); p.segs.reserve(4096); p.last_cc.reserve(MAX_TRACKS); p.latched.reserve(64);
         p.todo.reserve(1024); p.ccs.reserve(1024); p.rings.reserve(1024);
         p
@@ -270,15 +294,15 @@ impl Player {
     fn slot_after(&mut self, song: &Song, s: usize) -> usize {
         if self.waits() { return s; }                            // CUE: the same bar until a cue comes
         if let Some((a, b)) = self.walk { return if s >= a && s < b { s + 1 } else { a }; }     // (going along: its span, round)
+        // a pre-roll's bars before where it leads: straight on to it (out of a loop range they lie in too)
+        if let Some(to) = self.pre_to {
+            if s < to { if s + 1 >= to { self.pre_to = None; } return s + 1; }
+            self.pre_to = None;
+        }
         // while the locks loop, the sequence's loop range doesn't count: it could lead away from the end lock
         let range = if self.lock_loop.is_some() { self.play_loop } else { self.play_loop.or(song.loop_range) };
         if let Some((a, b)) = range {
             if s >= a && s <= b { return if s >= b { a } else { s + 1 }; }
-        }
-        // a pre-roll's bars before where it leads: straight on to it
-        if let Some(to) = self.pre_to {
-            if s < to { if s + 1 >= to { self.pre_to = None; } return s + 1; }
-            self.pre_to = None;
         }
         // a loop (the locks', or a loop range the song comes into later) plays everything straight, as a host's bar counts
         if self.lock_loop.is_some() || range.is_some() { return (s + 1) % song.seq.len(); }
@@ -297,6 +321,8 @@ impl Player {
         let m = |s: usize| map(s).unwrap_or(fallback);
         self.play_loop = self.play_loop.map(|(a, b)| { let (a, b) = (m(a), m(b)); (a.min(b), b) });
         self.next.0 = m(self.next.0);
+        self.route.remap(map);
+        self.pre_to = self.pre_to.and_then(map);
         for b in self.bars.iter_mut() { b.slot = m(b.slot); }
         self.lock_loop = self.lock_loop.and_then(|((s, t), (e, u))| Some(((map(s)?, t), (map(e)?, u))));
         self.tempo_next = self.tempo_next.and_then(|(s, t)| Some((map(s)?, t)));
@@ -332,12 +358,17 @@ impl Player {
     }
 
     /// How long after the key Space starts: what the shell says it needs (a small buffer starts sooner), else `START_LEAD`.
+    /// The first moment not handed out yet: when what a key plays now is heard at the earliest. A note is stamped at the key and
+    /// comes out with the first block it can, but what is timed from it (a roll, a retrigger, its length) counts from here:
+    /// counted from the key, the output's latency ate the first gaps.
+    pub(crate) fn soon(&self, now: f64) -> f64 { now.max(self.drained.min(now + DRAIN_AHEAD.max(self.lead + 0.02))) }
     fn start_lead(&self) -> f64 { if self.lead > 0.0 { self.lead } else { START_LEAD } }
 
     /// Start playback. `cursor_t` is the cursor's time within the current bar (used by BeforeCursor).
     pub fn start(&mut self, song: &Song, slot: usize, cursor_t: Tk, mode: PlayMode, pre_beats: u32, now: f64) {
         let start = slot.min(song.seq.len() - 1);
         self.play_loop = None; self.pre_steps = 0.0; self.pre_to = None;
+        self.host_bar = None;                                  // (this run is our own: the RHY chain starts on its first step)
         self.may_wait = true;
         self.cue_locks = mode == PlayMode::Locks;
         if self.waits() {
@@ -413,6 +444,7 @@ impl Player {
         self.segs.clear();
         self.segs.push(Seg { t: t0, x: 0.0, sd: song.step_dur() });
         self.last_ton = None;
+        self.put_back = f64::NEG_INFINITY;
         self.struck = f64::NEG_INFINITY;
         self.last_cc.clear();
         self.sched_bpm = song.bpm;
@@ -420,44 +452,119 @@ impl Player {
 
     /// The run position (16ths) heard at time `t`, and the time a run position is heard: by the tempo timeline.
     pub fn pos_at(&self, t: f64) -> f64 {
-        let s = self.segs.iter().rev().find(|s| s.t <= t).or(self.segs.first()).copied().unwrap_or(Seg { t: 0.0, x: 0.0, sd: 1.0 });
-        s.x + (t - s.t) / s.sd
+        let i = self.segs.iter().rposition(|s| s.t <= t).unwrap_or(0);
+        let Some(s) = self.segs.get(i) else { return t };
+        let x = s.x + (t - s.t) / s.sd;
+        // (never past where the next stretch starts: a run that waited stands still meanwhile, `go_on_later`)
+        match self.segs.get(i + 1) { Some(n) if n.t > s.t => x.min(n.x.max(s.x)), _ => x }
     }
+    /// The tempo heard at time `t` (bpm): a tempo column's (its ramps too), else the song's.
+    pub fn bpm_at(&self, song: &Song, t: f64) -> f64 {
+        if !self.playing || !self.tempo_on { return song.bpm; }
+        self.segs.iter().rev().find(|s| s.t <= t).or(self.segs.first()).map_or(song.bpm, |s| 15.0 / s.sd)
+    }
+    /// The beat heard at time `t` (quarters since the run began), if playing.
+    pub fn beat_at(&self, t: f64) -> Option<f64> { self.playing.then(|| (self.pos_at(t) / 4.0).max(0.0)) }
     /// The tempo timeline: (run position in 16ths, bpm) where each stretch starts (the MIDI export's tempo changes).
     pub fn tempo_changes(&self) -> impl Iterator<Item = (f64, f64)> + '_ { self.segs.iter().map(|s| (s.x, 15.0 / s.sd)) }
     fn time_at(&self, x: f64) -> f64 {
-        let s = self.segs.iter().rev().find(|s| s.x <= x).or(self.segs.first()).copied().unwrap_or(Seg { t: 0.0, x: 0.0, sd: 1.0 });
-        s.t + (x - s.x) * s.sd
+        let i = self.segs.iter().rposition(|s| s.x <= x).unwrap_or(0);
+        let Some(s) = self.segs.get(i) else { return x };
+        let t = s.t + (x - s.x) * s.sd;
+        // (never past when the next stretch starts: a run put further on where its host is passes over what is between, `steer`)
+        match self.segs.get(i + 1) { Some(n) if n.x > s.x => t.min(n.t.max(s.t)), _ => t }
     }
 
     /// The tempo changed while playing (a host's tempo, its automation): from now on (after what was handed out)
-    /// the run moves at the new tempo. Notes already struck and handed out play on as they were (hits, bends,
-    /// note-off); the ones struck but not handed out are taken back and struck again at the new tempo.
-    fn retime(&mut self, song: &Song, now: f64) {
+    /// the run moves at the new tempo (and is `dx` 16ths further on). The notes struck but not handed out are taken back and
+    /// struck again at the new tempo; those sounding keep their place in the song too (`keep_places`).
+    fn retime(&mut self, song: &Song, now: f64, dx: f64) {
         let c = now.max(self.drained);
         let xc = self.pos_at(c);
+        // put back (`dx` < 0: the host slowed down while the app was busy): what was due by now but isn't yet, and hasn't gone out,
+        // waits for its place too
+        let from = if dx < 0.0 { self.time_at(xc + dx).max(self.drained).min(c) } else { c };
+        let xf = if from < c { self.pos_at(from) } else { xc };
         self.retimes = self.retimes.wrapping_add(1);
-        self.take_back(c);
-        self.segs.retain(|s| s.t < c);
-        self.segs.push(Seg { t: c, x: xc, sd: song.step_dur() });
+        self.take_back(from);
+        self.keep_places(from, |segs| {
+            segs.retain(|s| s.t < c);
+            segs.push(Seg { t: c, x: xc + dx, sd: song.step_dur() });
+        });
         // stretches long past go (nothing asks about times seconds back: the playhead, the glow), however many
         // tempo changes came (a host's automation: one a block)
         let old = now - 4.0;
         let gone = self.segs.iter().skip(1).take_while(|s| s.t <= old).count();
         if gone > 0 || self.segs.len() > 4096 { self.segs.drain(..gone.max(self.segs.len().saturating_sub(4096))); }
-        self.struck = self.struck.min(xc + 1e-9);              // a note right at c went out already
-        // a held note (HOLD) still ends where it is written, at the new tempo: else its note-off came before the loop's end
-        for i in 0..if self.hold { self.rings.len() } else { 0 } {
-            let r = self.rings[i];
-            if r.off > c { if let Some(j) = self.ring_off(&r) { let off = self.time_at(r.x1).max(c); self.move_off(i, j, off); } }
+        // a note right at c went out already; so did what is before `put_back` (a second tempo change in the stretch it goes
+        // over again struck those twice)
+        if from < c || dx < 0.0 { self.put_back = self.put_back.max(xf); }
+        self.struck = self.struck.min(xf.max(self.put_back) + 1e-9);
+    }
+    /// The timeline changes from `c` on (`change`): what the notes sounding then still send (later hits, bends, their
+    /// note-offs) stays where it is written in the song, at the tempo there is now. (It stayed at the time worked out as they
+    /// were struck: under a host's tempo ramp a long note rang a second past its end.)
+    fn keep_places(&mut self, c: f64, change: impl FnOnce(&mut Vec<Seg>)) {
+        // (times → places → times, in place: nothing is allocated; a place on `Tk`, as a note's start is worked out from,
+        // so an end right on the next start is still right on it)
+        fn each(p: &mut Player, c: f64, f: impl Fn(&Player, f64) -> f64) {
+            let (mut pending, mut sounding, mut rings) = (std::mem::take(&mut p.pending), std::mem::take(&mut p.sounding), std::mem::take(&mut p.rings));
+            for (e, o) in &mut pending { if matches!(o, Own::Note(on) if *on <= c) { e.t = f(p, e.t); } }
+            for s in sounding.iter_mut().filter(|s| s.latch == 0) { s.t1 = f(p, s.t1); }
+            for r in &mut rings { r.off = f(p, r.off); }
+            (p.pending, p.sounding, p.rings) = (pending, sounding, rings);
         }
+        // (a place is kept below 0 meanwhile, so what is over by `c` stays as it is)
+        each(self, c, |p, t| if t > c { -1.0 - time_of(key(p.pos_at(t))) } else { t });
+        change(&mut self.segs);
+        each(self, c, |p, t| if t < 0.0 { p.time_at(-1.0 - t).max(c) } else { t });
+    }
+
+    /// The host's position says the run is `dx` 16ths off: from now on (after what was handed out) it is where the host is.
+    /// (Its tempo told once a block, or rounded, adds up to a drift: a ramp of 16 bars came out up to 28 ms off.)
+    pub fn steer(&mut self, song: &Song, now: f64, dx: f64) {
+        self.sched_bpm = song.bpm;
+        self.retime(song, now, dx);
+    }
+    /// Which run this is (counts up with every start): a run started by hand isn't the host's to steer.
+    pub fn run_id(&self) -> u32 { self.run }
+    /// What is due by `until` went out without this player being asked (`Transport::skip`).
+    pub(crate) fn handed_out(&mut self, until: f64) { self.drained = self.drained.max(until); }
+    /// Nobody asked for blocks for a while (a host that suspended the plugin, a sound device gone) up to `now`: the run waited
+    /// and goes on from where it was; all it missed isn't struck at once. How long it waited, if it did.
+    pub fn waited(&mut self, now: f64) -> f64 {
+        if !self.playing || self.segs.is_empty() { return 0.0; }
+        let by = now - self.drained.max(self.segs[0].t);
+        if by <= 0.05 { return 0.0; }
+        self.go_on_later(by);
+        by
+    }
+    /// Everything still to come `by` seconds later (what was handed out stays).
+    pub fn go_on_later(&mut self, by: f64) {
+        let c = self.drained;
+        let late = |t: &mut f64| if *t > c { *t += by };
+        let (x, sd) = (self.pos_at(c), self.segs.iter().rev().find(|s| s.t <= c).map(|s| s.sd));
+        for s in &mut self.segs { late(&mut s.t); }
+        if let Some(sd) = sd {
+            let i = self.segs.iter().position(|s| s.t > c + by).unwrap_or(self.segs.len());
+            self.segs.insert(i, Seg { t: c + by, x, sd });
+        }
+        for (e, o) in &mut self.pending {
+            match o { Own::Note(on) => { late(&mut e.t); late(on); } Own::Cc => late(&mut e.t), Own::None | Own::Hit(..) => {} }
+        }
+        for s in self.sounding.iter_mut().filter(|s| s.latch == 0) { late(&mut s.t0); late(&mut s.t1); }
+        for r in &mut self.rings { late(&mut r.t); late(&mut r.off); }
     }
 
     /// What was struck to sound after `c` and not handed out: dropped (it is struck again, at a new tempo).
     fn take_back(&mut self, c: f64) {
         self.pending.retain(|(e, o)| match o { Own::Note(on) => *on <= c, Own::Cc => e.t <= c, Own::None | Own::Hit(..) => true });
-        self.sounding.retain(|s| s.t0 <= c);
+        self.sounding.retain(|s| s.latch != 0 || s.t0 <= c);
         self.last_cc.clear();                                  // the CC values queued were dropped: send again
+        // HOLD's notes that never sounded: nothing to ring on from
+        let mut rings = std::mem::take(&mut self.rings);
+        rings.retain(|r| r.t <= c || self.ring_off(r).is_some());
+        self.rings = rings;
     }
 
     /// Play `song` along with `main` (2026-12-15, the RHY page's chain beside the song): on the same clock (its tempo
@@ -494,9 +601,11 @@ impl Player {
         } else {
             let c = now.max(self.drained);
             let cut = seen.1 != main.cuts.0;
-            if seen.2 != main.retimes { self.take_back(c); }
-            self.segs.clone_from(&main.segs);
-            if seen.2 != main.retimes { self.struck = self.struck.min(self.pos_at(c) + 1e-9); }
+            if seen.2 != main.retimes {
+                self.take_back(c);
+                self.keep_places(c, |segs| segs.clone_from(&main.segs));
+                self.struck = self.struck.min(self.pos_at(c) + 1e-9);
+            } else { self.segs.clone_from(&main.segs); }
             if cut {
                 let at = main.cuts.1;
                 match self.bars.iter().rev().find(|b| b.at <= at).map(|b| b.slot) {
@@ -586,8 +695,8 @@ impl Player {
             if let Some(cc) = t.cc().filter(|cc| is_pedal(*cc) && self.last_cc.get(i).is_some_and(|v| v.is_some_and(|v| v > 0))) { self.pending.push((MidiEvent::cc(c, t.ch, cc, 0), Own::None)); }
         }
         self.last_cc.clear();
-        self.sounding.retain(|s| s.t0 < c);
-        for s in &mut self.sounding { if s.t1.is_finite() { s.t1 = s.t1.min(c); } }
+        self.sounding.retain(|s| s.latch != 0 || s.t0 < c);
+        for s in &mut self.sounding { if s.latch == 0 && s.t1.is_finite() { s.t1 = s.t1.min(c); } }
         // the next bar, from here
         if self.tempo_on { let n = self.segs.iter().skip(1).take_while(|s| s.x <= x).count() + 1; self.segs.truncate(n); }
         self.tempo_next = None;
@@ -624,6 +733,9 @@ impl Player {
         let on = &self.on_notes;
         let owed = |e: &MidiEvent| e.is_note() && !e.is_on() && e.t <= off_at && !on.contains(&(e.msg[0] & 15, e.msg[1]));
         self.pending.retain(|(e, o)| (!e.is_on() && e.t <= now) || owed(e) || (matches!(o, Own::None | Own::Hit(..)) && centre(e)));
+        // a pedal down (a pedal column, a re-pedal) comes up: nothing would lift it any more
+        for (e, _) in &self.pending { pedal_of(e, &mut self.pedals); }
+        for ch in 0..16u8 { for cc in [64u8, 66, 67] { if self.pedals[ch as usize] & (1 << (cc - 64)) != 0 { self.pending.push((MidiEvent::cc(off_at, ch, cc, 0), Own::None)); } } }
         self.bars.clear();
         self.rings.clear();
         self.unbend(off_at);
@@ -687,7 +799,6 @@ impl Player {
         let (pitch, vel) = (n.midi + root + song.shift_of(track), n.midi_velocity());
         if vel == 0 || !(0..=127).contains(&pitch) { return; }
         let ch = song.tracks.get(track).map_or(0, |t| t.ch);
-        let t0 = now + 0.005;
         let id = self.latch_id();
         // its fx as in playback: retrigger / roll hits over its length (the last one held), palm mute and
         // dead note (built-in sounds), bend and glide in (the bend held while it sounds); each hit owns what it sends
@@ -695,9 +806,12 @@ impl Player {
         let sd = song.step_dur();
         let d = (n.len_steps() * sd).max(0.03);
         let (hits, each, len) = hit_plan(n, d, sd);
+        let moves = hits > 1 || [FxKind::Bnd, FxKind::Gls].iter().any(|f| n.fx_val(*f).is_some_and(|v| v != 0));
+        let t0 = if moves { self.soon(now) } else { now };
         for h in 0..hits - 1 {
             self.own = Own::Hit(id, h as u16);
-            self.note(track, ch, n, hit_vel(n, h, hits), pitch, t0 + h as f64 * each, len, at, built_in);
+            let t = t0 + h as f64 * each;
+            self.note(track, ch, n, hit_vel(n, h, hits), pitch, t, t + len, at, built_in);
         }
         let t = t0 + (hits - 1) as f64 * each;
         let last = midi_velocity(hit_vel(n, hits - 1, hits));
@@ -709,13 +823,13 @@ impl Player {
         self.push(MidiEvent::on(t, ch, pitch as u8, last.max(1)));
         self.own = Own::None;
         self.latched.push(Latch { track, ch, pitch: pitch as u8, on_at: t, id, held: (hits - 1) as u16, until: f64::INFINITY });
-        self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: n.vel, t0: t, t1: f64::INFINITY, track, ch, at });
+        self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: n.vel, t0: t, t1: f64::INFINITY, track, ch, at, latch: id });
     }
     fn latch_id(&mut self) -> u32 { self.latches = self.latches.wrapping_add(1); self.latches }
     /// A key held from the SOUNDS page (ENTER down): on until `release_key` (ENTER up) or Space.
     pub fn latch_key(&mut self, ch: u8, pitch: u8, vel: u8, now: f64) {
         self.release(|l| l.track == usize::MAX, now);
-        let t = now + 0.005;
+        let t = now;
         let id = self.latch_id();
         self.own = Own::Hit(id, 0);
         self.push(MidiEvent::on(t, ch & 15, pitch.min(127), vel.clamp(1, 127)));
@@ -725,7 +839,7 @@ impl Player {
     /// The same key on several channels at once (the SAMPLE page: instruments heard together), let go by `release_key`.
     pub fn latch_keys(&mut self, chs: &[u8], pitch: u8, vel: u8, now: f64) {
         self.release(|l| l.track == usize::MAX, now);
-        let t = now + 0.005;
+        let t = now;
         for &ch in chs {
             let id = self.latch_id();
             self.own = Own::Hit(id, 0);
@@ -742,13 +856,14 @@ impl Player {
     /// Play mode's STOP: the key of these ENTER notes came up at `now`: each stops `secs` later (counted from its strike if
     /// that is still to come, a rolled chord's), unless something lets it go sooner. A retrigger's hits due past it aren't struck.
     pub fn let_ring(&mut self, ids: &[u32], secs: f64, now: f64) {
+        let now = self.soon(now);                               // (as heard: the strike came out this much after its key too)
         for i in (0..self.latched.len()).rev() {
             let l = &self.latched[i];
             if !ids.contains(&l.id) || l.until.is_finite() { continue; }
-            let (id, held, ch, pitch, on_at, track) = (l.id, l.held, l.ch, l.pitch, l.on_at, l.track);
+            let (id, held, ch, pitch, on_at) = (l.id, l.held, l.ch, l.pitch, l.on_at);
             let at = if held == 0 { now.max(on_at) } else { now } + secs;
             let mine = |o: &Own, h: u16| matches!(o, Own::Hit(i, k) if *i == id && *k == h);
-            let same = |s: &Sounding| s.track == track && s.ch == ch && s.midi == pitch as i32;
+            let same = |s: &Sounding| s.latch == id;
             if on_at < at {
                 self.pending.retain(|(e, o)| !(mine(o, held) && e.msg[0] & 0xF0 == 0xE0 && e.t >= at));   // (a bend's ramp past it)
                 self.own = Own::Hit(id, held);
@@ -776,7 +891,7 @@ impl Player {
     pub fn release_latched(&mut self, now: f64) -> bool {
         let any = !self.latched.is_empty();
         self.release(|_| true, now);
-        if any { self.unbend(now + 0.004); }                    // an ENTER note's bend, held: back to the centre
+        if any { self.unbend(now); }                    // an ENTER note's bend, held: back to the centre
         any
     }
     fn release(&mut self, which: impl Fn(&Latch) -> bool, now: f64) {
@@ -788,20 +903,22 @@ impl Player {
         self.pending.retain(|(e, o)| !(matches!(o, Own::Hit(..)) && e.msg[0] & 0xF0 == 0xE0 && chs & (1 << (e.msg[0] & 15)) != 0 && e.t > now));
         // (a channel playback is bending too keeps its bend: the playing note centres it at its end, stop at once)
         let played = self.pending.iter().fold(0u16, |m, (e, o)| if !matches!(o, Own::Hit(..)) && e.msg[0] & 0xF0 == 0xE0 { m | 1 << (e.msg[0] & 15) } else { m });
-        for ch in 0..16u8 { if chs & self.bent & !played & (1 << ch) != 0 { self.push(MidiEvent::bend(now + 0.004, ch, 0.0)); self.bent &= !(1 << ch); } }
+        for ch in 0..16u8 { if chs & self.bent & !played & (1 << ch) != 0 { self.push(MidiEvent::bend(now, ch, 0.0)); self.bent &= !(1 << ch); } }
         // (a hit due at once stays: a quick tap still sounds, a blip)
-        let later = |e: &MidiEvent| e.t > now + 0.01;
+        let edge = self.soon(now) + 0.01;
+        let later = |e: &MidiEvent| e.t > edge;
         for l in gone {
             // each hit not started yet (its note-on still to come) goes whole, with its note-off; one started keeps it
-            let unstarted: Vec<u16> = self.pending.iter().filter_map(|(e, o)| match o { Own::Hit(id, h) if *id == l.id && e.is_on() && later(e) => Some(*h), _ => None }).collect();
+            let (unstarted, at): (Vec<u16>, Vec<f64>) = self.pending.iter().filter_map(|(e, o)| match o { Own::Hit(id, h) if *id == l.id && e.is_on() && later(e) => Some((*h, e.t)), _ => None }).unzip();
             self.pending.retain(|(_, o)| !matches!(o, Own::Hit(id, h) if *id == l.id && unstarted.contains(h)));
-            self.sounding.retain(|s| !(s.track == l.track && s.ch == l.ch && s.midi == l.pitch as i32 && s.t0 > now));
+            self.sounding.retain(|s| !(s.latch == l.id && at.contains(&s.t0)));
             // (the note-off of one stopping by itself: now instead)
             if l.until.is_finite() { self.pending.retain(|(e, o)| !(matches!(o, Own::Hit(id, h) if *id == l.id && *h == l.held) && e.is_note() && !e.is_on())); }
             // the held one, started: off now (never before its own note-on: an ENTER and a Space a millisecond apart
             // would leave it on)
-            if !unstarted.contains(&l.held) { self.push(MidiEvent::off((now + 0.004).max(l.on_at + 0.001), l.ch, l.pitch)); }
-            for s in &mut self.sounding { if s.track == l.track && s.ch == l.ch && s.midi == l.pitch as i32 && (s.t1.is_infinite() || s.t1 == l.until) { s.t1 = s.t1.min(now); } }
+            // (nor after the end it had: one that stopped by itself a moment ago)
+            if !unstarted.contains(&l.held) { self.push(MidiEvent::off(now.min(l.until).max(l.on_at + 0.001), l.ch, l.pitch)); }
+            for s in &mut self.sounding { if s.latch == l.id && (s.t1.is_infinite() || s.t1 == l.until) { s.t1 = s.t1.min(now); } }
         }
     }
 
@@ -817,19 +934,19 @@ impl Player {
     /// `pitch`: the MIDI note sent, the note moved up by its root (1 in E♭ is an E♭).
     /// `built_in`: the column plays a built-in sound, which gets the note's articulation first (palm mute as
     /// CC 20, dead note as CC 21; never sent to MIDI devices).
-    /// `vel`: this hit's velocity (0–100: a roll swells, `hit_vel`).
+    /// `vel`: this hit's velocity (0–100: a roll swells, `hit_vel`). From `t` to `end`.
     #[allow(clippy::too_many_arguments)]
-    fn note(&mut self, track: usize, ch: u8, n: &Note, vel: i32, pitch: i32, t: f64, dur: f64, at: Option<(usize, i64)>, built_in: bool) {
+    fn note(&mut self, track: usize, ch: u8, n: &Note, vel: i32, pitch: i32, t: f64, end: f64, at: Option<(usize, i64)>, built_in: bool) {
         let (hit_vel, vel) = (vel, midi_velocity(vel));
         if vel == 0 || !(0..=127).contains(&pitch) { return; }
         if built_in {
             self.articulation(t, ch, n);
         }
-        let end = t + dur.max(0.0005);
+        let end = end.max(t + 0.0005);
         self.bends(ch, n, t, end, false);                      // first: a glide starts off pitch before its note-on
         self.push(MidiEvent::on(t, ch, pitch as u8, vel));
         self.push(MidiEvent::off(end, ch, pitch as u8));
-        self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: hit_vel, t0: t, t1: end, track, ch, at });
+        self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: hit_vel, t0: t, t1: end, track, ch, at, latch: if let Own::Hit(i, _) = self.own { i } else { 0 } });
     }
 
     /// Send a CC value now (while editing a CC point, so you hear where it is).
@@ -845,7 +962,8 @@ impl Player {
         let dur = if full { len.max(0.05) } else { len.clamp(0.03, 0.25) };
         let ch = song.tracks.get(track).map_or(0, |t| t.ch);
         let built_in = self.built_in_sounds && song.tracks.get(track).is_some_and(|t| t.sound != 0);
-        self.note(track, ch, n, n.vel, n.midi + root + song.shift_of(track), now + 0.005, dur, None, built_in);
+        // (at once, as long as it should be once it is heard)
+        self.note(track, ch, n, n.vel, n.midi + root + song.shift_of(track), now, self.soon(now) + dur, None, built_in);
     }
 
     /// Slot `slot`'s notes in column `track` once through, from now, as they are timed (no fx): a bar heard alone while
@@ -855,8 +973,8 @@ impl Player {
         let (Some(t), Some(v)) = (song.tracks.get(track), song.seq.get(slot).and_then(|p| song.patterns.get(*p)).and_then(|p| p.get(track))) else { return };
         let built_in = self.built_in_sounds && t.sound != 0;
         for (k, n) in v.notes.iter().filter(|(_, n)| !n.is_blank()) {
-            let at = now + 0.005 + time_of((*k + n.off).max(0)) * song.step_dur();
-            self.note(track, t.ch, n, n.vel, n.midi + t.root + song.shift_of(track), at, n.len_steps() * song.step_dur(), Some((slot, *k)), built_in);
+            let at = self.soon(now) + time_of((*k + n.off).max(0)) * song.step_dur();
+            self.note(track, t.ch, n, n.vel, n.midi + t.root + song.shift_of(track), at, at + n.len_steps() * song.step_dur(), Some((slot, *k)), built_in);
         }
     }
 
@@ -869,9 +987,10 @@ impl Player {
     /// window, so edits and tempo changes count for whatever has not been struck yet.
     pub fn schedule_ahead(&mut self, song: &Song, now: f64, ahead: f64) {
         let ahead = ahead.max(LOOKAHEAD);
+        self.asked = now;
         if !self.playing || song.seq.is_empty() { return; }
         // (with a tempo column the bpm only counts before its first point: bars made from now on read it)
-        if (song.bpm - self.sched_bpm).abs() > 1e-9 { if self.sched_bpm > 0.0 && !self.tempo_on { self.retime(song, now); } self.sched_bpm = song.bpm; }
+        if (song.bpm - self.sched_bpm).abs() > 1e-9 { if self.sched_bpm > 0.0 && !self.tempo_on { self.retime(song, now, 0.0); } self.sched_bpm = song.bpm; }
         if self.ton_stale { self.retone(song); }
         // cues since the last pass (a thread or two away: one at most, as a rule): the loop's next bar, now
         let cues = self.cue.count();
@@ -879,6 +998,8 @@ impl Player {
         let hi = self.pos_at(now + ahead + self.lead);         // (a shell hands out up to its lead ahead)
         let lo = self.struck;
         if hi <= lo { return; }
+        // HOLD's notes long ended go (here, once a pass: a line's later notes are struck before a chord to its right)
+        if lo.is_finite() { self.rings.retain(|r| r.x1 > lo - 1.0); }
         // a note may be heard up to NUDGE_LIMIT away from its row: the bars that far on are read too
         let margin = time_of(NUDGE_LIMIT);
         self.extend_bars(song, hi + margin);
@@ -912,9 +1033,10 @@ impl Player {
             let locks = self.lock_loop.filter(|_| !self.waits());
             let end = match locks { Some((_, (es, et))) if es == slot && et > from => et.min(full), _ => full };
             let ton = self.ton_for(song, slot);
-            self.bars.push_back(Bar { slot, from, end, at, n, full, ton });
-            let at = at + end - from;
             let after = if locks.is_some_and(|_| end < full) { slot } else { self.slot_after(song, slot) };
+            let jumps = locks.is_some_and(|(_, (es, et))| end < full || (after == es && et == 0));
+            self.bars.push_back(Bar { slot, from, end, at, n, full, jumps, ton });
+            let at = at + end - from;
             self.next = match locks {
                 Some(((fs, ft), _)) if end < full => (fs, ft, at, n + 1),     // back to the start: right where this bar was cut
                 // an end lock on a bar's first row: that bar is never played, the run goes back to the start instead
@@ -922,7 +1044,40 @@ impl Player {
                 _ => (after, 0, at, n + 1),
             };
             if self.tempo_on { self.tempo_segs(song, slot, from, end, at - (end - from)); }
+            if jumps { self.stop_at(time_of(at)); }
         }
+    }
+    /// The run position of the end lock's jump back that ends bar `b` or the first one after it that has one (of the bars
+    /// made so far): nothing struck before it sounds past it.
+    fn jump_after(&self, b: &Bar) -> Option<Tk> { self.bars.iter().find(|x| x.at >= b.at && x.jumps).map(|x| x.last()) }
+    /// The end lock's jump back is at run position `x`, known now: what was struck in the bars before and lasts longer stops
+    /// there (its hits past it aren't played, its bend goes back to the centre). A note held over from an earlier bar rang on
+    /// over the loop's next pass, once more every time round.
+    fn stop_at(&mut self, x: f64) {
+        let c = self.time_at(x).max(self.drained);
+        let (mut hits, mut bent) = ([[0u8; 128]; 16], 0u16);
+        let key = |e: &MidiEvent| ((e.msg[0] & 15) as usize, (e.msg[1] & 127) as usize);
+        self.pending.retain(|(e, o)| {
+            if !matches!(o, Own::Note(_)) || e.t < c - 1e-9 { return true; }
+            match e.msg[0] & 0xF0 {
+                0xE0 if e.t > c + 1e-9 => { bent |= 1 << (e.msg[0] & 15); false }
+                0xE0 => true,
+                _ if e.is_on() => { let (ch, p) = key(e); hits[ch][p] = hits[ch][p].saturating_add(1); false }
+                _ => e.is_note(),
+            }
+        });
+        // (each hit dropped takes one note-off of its key with it; the others go to the jump)
+        self.pending.retain_mut(|(e, o)| {
+            if !matches!(o, Own::Note(_)) || !e.is_note() || e.is_on() || e.t <= c + 1e-9 { return true; }
+            let (ch, p) = key(e);
+            if hits[ch][p] > 0 { hits[ch][p] -= 1; return false; }
+            e.t = c;
+            true
+        });
+        for ch in 0..16u8 { if bent & (1 << ch) != 0 { self.pending.push((MidiEvent::bend(c, ch, 0.0), Own::Note(f64::NEG_INFINITY))); } }
+        for r in self.rings.iter_mut().filter(|r| r.off > c) { (r.off, r.x1) = (c, r.x1.min(x)); }
+        self.sounding.retain(|s| s.latch != 0 || s.t0 < c);
+        for s in self.sounding.iter_mut().filter(|s| s.latch == 0) { s.t1 = s.t1.min(c); }
     }
 
     /// The tempo column's stretches for the bar just made (rows [from, end) of `slot`, its `from` at run position `at`)
@@ -932,16 +1087,24 @@ impl Player {
         let next = (self.next.1 == 0).then_some(self.next.0);
         let (f, e, a) = (time_of(from), time_of(end), time_of(at));
         let segs = &mut self.segs;
+        let mut last = entering.bpm;                            // the tempo where this bar stops
         let out = song.tempo_bar(slot, next, entering, |x0, x1, b0, b1| {
+            if x0 < e { last = if x1 > e { b0 + (b1 - b0) * (e - x0) / (x1 - x0).max(1e-9) } else { b1 }; }
+            // (the whole piece's slope: a bar entered or cut in the middle of a ramp has the tempo the ramp is at there)
+            let bpm_at = |x: f64| (b0 + (b1 - b0) * (x - x0) / (x1 - x0).max(1e-9)).max(1.0);
             let (x0, x1) = (x0.max(f), x1.min(e));
             if x1 <= x0 { return; }
-            let bpm_at = |x: f64| b0 + (b1 - b0) * (x - x0) / (x1 - x0).max(1e-9);
             let parts = if (b1 - b0).abs() < 1e-9 { 1 } else { ((x1 - x0) * 4.0).ceil().max(1.0) as usize };
             for i in 0..parts {
                 let (p0, p1) = (x0 + (x1 - x0) * i as f64 / parts as f64, x0 + (x1 - x0) * (i + 1) as f64 / parts as f64);
-                push_seg(segs, a + p0 - f, 15.0 / bpm_at((p0 + p1) / 2.0).max(1.0));
+                // as long as the ramp takes to go through it (its middle's tempo made every step a hair short: a steep ramp
+                // came out 1.5 ms early)
+                let (b, c) = (bpm_at(p0), bpm_at(p1));
+                push_seg(segs, a + p0 - f, if (c - b).abs() < 1e-6 { 15.0 / b } else { 15.0 * (c / b).ln() / (c - b) });
             }
         });
+        // cut by the end lock: what comes after it (a point, a ramp) is never played
+        let out = if end < song.slot_end(slot) { TempoIn::hold(last) } else { out };
         self.tempo_next = next.map(|n| (n, out));
     }
 
@@ -977,8 +1140,19 @@ impl Player {
             if self.last_cc.len() <= vi { self.last_cc.resize(vi + 1, None); }
             if self.last_cc[vi] != Some(val) { self.last_cc[vi] = Some(val); self.own = Own::Cc; self.push(MidiEvent::cc(t, ch, cc, val)); self.own = Own::None; }
         }
-        let cut_at = (b.end < b.full).then(|| self.time_at(time_of(b.last())));
-        for &note in &todo { self.play_note(song, pat, &b, note, &todo, cut_at); }
+        // the end lock: a pedal still down there comes up (its lift is written past it), or it would blur the next pass
+        let x = time_of(b.last());
+        if b.jumps && x >= lo && x < hi {
+            for (vi, tr) in song.tracks.iter().enumerate() {
+                let Some(cc) = tr.cc().filter(|c| is_pedal(*c)) else { continue };
+                if self.last_cc.len() <= vi { self.last_cc.resize(vi + 1, None); }
+                if self.last_cc[vi].map_or(self.pedals[(tr.ch & 15) as usize] & (1 << (cc - 64)) != 0, |v| v > 0) {
+                    self.last_cc[vi] = Some(0);
+                    self.pending.push((MidiEvent::cc(self.time_at(x).max(now), tr.ch, cc, 0), Own::Cc));
+                }
+            }
+        }
+        for &note in &todo { self.play_note(song, pat, &b, note, &todo); }
         (self.todo, self.ccs) = (todo, ccs);
     }
 
@@ -989,8 +1163,14 @@ impl Player {
     fn gather(&self, song: &Song, pat: &[Voice], b: &Bar, (lo, hi): (f64, f64), now: f64, todo: &mut Vec<Todo>, ccs: &mut Vec<(usize, u8, u8, u8, f64)>) {
         let inside = |x: f64| x >= lo && x < hi;
         for (vi, v) in pat.iter().enumerate() {
-            if !song.audible(vi) { continue; }               // muted, or another column is soloed
             let tr = song.tracks.get(vi);
+            if !song.audible(vi) {                             // muted, or another column is soloed
+                // (a pedal it left down comes up: its own lift won't be sent)
+                if let Some(cc) = tr.and_then(|t| t.cc()).filter(|c| is_pedal(*c) && self.last_cc.get(vi).is_some_and(|v| v.is_some_and(|v| v > 0))) {
+                    ccs.push((vi, tr.map_or(0, |t| t.ch), cc, 0, if lo.is_finite() { self.time_at(lo).max(now) } else { now }));
+                }
+                continue;
+            }
             if tr.is_some_and(|t| t.is_tempo()) { continue; }
             if let Some(cc) = tr.and_then(|t| t.cc()).filter(|c| is_pedal(*c)) {
                 // a pedal: each point at its own time (no glide), so a lift lands where it is written
@@ -1019,13 +1199,14 @@ impl Player {
                 None => song.tonality_entering(b.slot, vi).0,
             };
             let shift = song.shift_of(vi);                    // the global transpose, on top of all that (drums: 0)
+            let jump = self.jump_after(b);
             for (k, n) in &v.notes {
                 if n.is_blank() { continue; }                     // a blank (0) sends nothing
                 // by the row (a note on row 0 nudged early still plays, just before the bar line), heard where its nudge puts it
                 if *k < b.from || *k >= b.end { continue; }
                 let x = b.pos(*k) + n.off;
                 if !inside(time_of(x)) { continue; }
-                if b.end < b.full && x >= b.last() { continue; }  // nudged past the end lock: heard after the jump back
+                if jump.is_some_and(|j| x >= j) { continue; }     // nudged past the end lock: heard after the jump back
                 // chance: a hash of the pass, the column and the note's time decides (same every run)
                 let lead = group_at(pat, vi, *k).0;                 // a chord group throws one dice: its first column's
                 if let Some(p) = n.fx_val(FxKind::Cha) { if (mix(b.n, lead as u64, *k as u64) % 100) as i32 >= p { continue; } }
@@ -1064,23 +1245,41 @@ impl Player {
     /// One note of bar `b` struck (`todo` = all the bar's, for a rolled chord's order): its length and a 16th where it is
     /// heard by the tempo timeline (a tempo column can change them in the note), a rolled chord's delay, the end lock's cut,
     /// its hits (retrigger, roll), re-pedal.
-    fn play_note(&mut self, song: &Song, pat: &[Voice], b: &Bar, (vi, k, pitch, t): Todo, todo: &[Todo], cut_at: Option<f64>) {
+    fn play_note(&mut self, song: &Song, pat: &[Voice], b: &Bar, (vi, k, pitch, t): Todo, todo: &[Todo]) {
         let Some(n) = pat[vi].notes.get(&k) else { return };
         let xh = time_of(b.pos(k) + n.off);
         // with a tempo column a note's end may lie in bars not made yet: make them first, so their tempo is on the timeline
         // (2026-11-26: a whole note into a bar at half the tempo ended a third early, its end read at the old tempo)
         if self.tempo_on { self.extend_bars(song, xh + n.len_steps()); }
-        let mut d =self.time_at(xh + n.len_steps()) - self.time_at(xh);
+        // the end lock's jump back, in this bar or one it is held into
+        let jump = self.jump_after(b).map(time_of);
+        let cut_at = jump.map(|x| self.time_at(x));
+        // (where it ends: worked out as the start of a note there is, or a rounding error put a tuplet's note-off after the next
+        // note-on, and a MONO sound slid into it instead of striking it)
+        let xe = time_of(b.pos(k) + n.off + n.len);
+        let ends = self.time_at(xe);
+        let mut d = ends - self.time_at(xh);
         let sd = self.time_at(xh + 1.0) - self.time_at(xh);
         let (mut t, t_chord) = (t, t);
-        if let Some(delay) = roll_delay(pat, todo, (vi, k, pitch)) { t += delay; d = (d - delay).max(0.03); }
-        // the end lock cuts the bar: what it cuts stops there (else it would cut its own repeat)
+        let mut ends = ends;
+        // where it is written, when that is behind (nobody could make bars for a while: the app was busy longer than the player
+        // looks ahead): a note over by now isn't struck any more (all it missed came at once, 0.5 ms each), one still
+        // on comes late and ends on time, its hits stay where they are (one nudged to before the run's start isn't missed: it comes
+        // as the run starts)
+        let mut due = self.time_at(xh);
+        let here = self.pos_at(t);
+        if xh >= 0.0 && xe <= here && (here - xh) * (self.time_at(here + 1.0) - t) > TOO_LATE { return; }
+        let mut x0 = xh;
+        if let Some(delay) = roll_delay(pat, todo, (vi, k, pitch)) { t = (due + delay).max(t); due += delay; x0 = self.pos_at(due); d = (d - delay).max(0.03); ends = due + d; }
+        if cut_at.is_some_and(|c| t >= c - 1e-9) { return; }  // a rolled chord's later notes, past the end lock: not at all
+        // the end lock: what is still on stops there (else it would cut its own repeat)
         let cut = cut_at.map_or(f64::INFINITY, |c| (c - t).max(0.0005));
+        let ends = ends.min(cut_at.unwrap_or(f64::INFINITY)).max(t + 0.0005);
         if n.fx_val(FxKind::Ret).is_none() && n.fx_val(FxKind::Rol).is_none() { d = d.min(cut); }   // hits are planned on the whole note, cut below
         let ch = song.tracks.get(vi).map_or(0, |t| t.ch);
         // retrigger: n hits evenly over the note's length
         // a roll instead: n hits a 16th for as long as the note lasts, swelling
-        let (hits, each, len) = hit_plan(n, d, sd);
+        let (hits, _, _) = hit_plan(n, d, sd);
         let built_in = self.built_in_sounds && song.tracks.get(vi).is_some_and(|t| t.sound != 0);
         // owned by when its chord is heard: a tempo change takes back (and strikes again) the notes whose position is still
         // ahead, a rolled chord whole (2026-11-26: tagged by its delayed start, a roll's later notes were taken back and
@@ -1089,23 +1288,31 @@ impl Player {
         // HOLD: a plain note (no hits, bends, articulation or re-pedal: those are struck) going on from the pass before
         let plain = n.fx.iter().all(|f| matches!(f.kind, FxKind::Cha | FxKind::Ton | FxKind::Scl | FxKind::Key | FxKind::Arp | FxKind::Xfd));
         if plain && hits == 1 && midi_velocity(n.vel) > 0 && (0..=127).contains(&pitch) && song.tuned(vi) {
-            let end = xh + n.len_steps();
-            let end = if cut_at.is_some() { end.min(time_of(b.last())) } else { end };
-            self.rings.retain(|r| r.x1 > xh - 1.0);
+            let end = jump.map_or(xe, |x| xe.min(x));
             if let Some(off) = self.hold.then(|| self.ring_on(ch, pitch as u8, k, (xh, end))).flatten() {
-                self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: n.vel, t0: t_chord, t1: off, track: vi, ch, at: Some((b.slot, k)) });
+                self.sounding.push(Sounding { midi: pitch, rel: n.midi, vel: n.vel, t0: t_chord, t1: off, track: vi, ch, at: Some((b.slot, k)), latch: 0 });
                 self.own = Own::None;
                 return;
             }
             // what `note` queues its note-off for, below
-            if self.rings.len() < self.rings.capacity() { self.rings.push(Ring { ch, pitch: pitch as u8, k, on: xh, t, x0: xh, x1: end, off: t + len.min(d).min(cut).max(0.0005) }); }
+            if self.rings.len() < self.rings.capacity() { self.rings.push(Ring { ch, pitch: pitch as u8, k, on: xh, t, x0: xh, x1: end, off: ends }); }
         }
-        for h in 0..hits {
-            let start = h as f64 * each;
-            if start >= cut - 1e-9 { break; }                // the end lock cuts the rest
-            // no hit outlasts its note (a roll's last one) or the cut
-            let len = len.min(d - start).min(cut - start).max(0.0005);
-            self.note(vi, ch, n, hit_vel(n, h, hits), pitch, t + start, len, Some((b.slot, k)), built_in);
+        let at = Some((b.slot, k));
+        if hits == 1 { self.note(vi, ch, n, hit_vel(n, 0, 1), pitch, t, ends, at, built_in); }
+        else {
+            // each hit at its place in the note by the tempo there (they were counted off by the one it starts at)
+            let step = match n.fx_val(FxKind::Rol) { Some(r) => 1.0 / r.max(1) as f64, None => (xe - x0) / hits as f64 };
+            let hits = if n.fx_val(FxKind::Rol).is_some() { (((xe - x0) / step - 1e-6).ceil().max(1.0)) as i32 } else { hits };
+            for h in 0..hits {
+                let (a, z) = (self.time_at(x0 + h as f64 * step) - due, self.time_at(x0 + (h + 1) as f64 * step) - due);
+                let (start, len) = (a.max(0.0), hit_len(z - a));
+                if due + start >= t + cut - 1e-9 { break; }  // the end lock cuts the rest
+                // no hit outlasts its note (a roll's last one) or the cut
+                let len = len.min(d - start).min(t + cut - due - start).max(0.0005);
+                let (on, off) = (due + start, due + start + len);
+                if due + z <= t + 1e-6 && h + 1 < hits { continue; }    // (behind: over by now)
+                self.note(vi, ch, n, hit_vel(n, h, hits), pitch, on.max(t), off, at, built_in);
+            }
         }
         // re-pedal: the sustain pedal lifts as the chord starts and goes down again `ms` later
         if let Some(ms) = n.fx_val(FxKind::Ped) {
@@ -1121,36 +1328,42 @@ impl Player {
     /// As `drain`, into `due` (cleared first): the audio callback keeps one, so nothing is allocated there.
     pub fn drain_into(&mut self, until: f64, due: &mut Vec<MidiEvent>) {
         due.clear();
-        // note-offs first at the same time; the rest keeps the order it was queued in (stable), so each note's
-        // articulation CCs stay right before its own note-on. Insertion sort: stable, in place (no allocation on the
-        // audio thread), and quick on a list that is nearly in order already
-        let off = |e: &MidiEvent| e.is_note() && !e.is_on();
-        let before = |a: &MidiEvent, b: &MidiEvent| a.t < b.t || (a.t == b.t && off(a) && !off(b));
-        for i in 1..self.pending.len() {
-            let mut j = i;
-            while j > 0 && before(&self.pending[j].0, &self.pending[j - 1].0) { self.pending.swap(j, j - 1); j -= 1; }
-        }
-        let n = self.pending.iter().take_while(|(e, _)| e.t <= until).count();
+        self.pick(until);
+        if !self.picked.is_empty() { self.pending.retain(|(e, _)| e.t > until); }
         // MIDI can't tell two notes on the same key (channel + pitch) apart: a second note-on while the
         // key sounds becomes note-off + note-on (struck again), and the next note-off of that key is
         // dropped (it belonged to the earlier note and would cut this one short). The key sounds until
         // the last of them ends.
-        for (e, _) in self.pending.drain(..n) { due_of(e, &mut self.on_notes, &mut self.stale_offs, due); }
+        for (e, _) in self.picked.drain(..) { pedal_of(&e, &mut self.pedals); due_of(e, &mut self.on_notes, &mut self.stale_offs, due); }
         self.latched.retain(|l| l.until > until);              // those that stopped by themselves: their note-off just went out
         self.drained = self.drained.max(until);
         // kept until its glow has faded on screen (the screen shows what is heard: `until` is the output's latency ahead)
-        self.sounding.retain(|s| s.t1 + 0.35 + self.lead >= until);
+        self.sounding.retain(|s| smear_end(s) + 0.05 + self.lead >= until);
     }
 
-    /// What `drain` would hand out up to `until` as things are, without handing it out (after a `drain`, so `pending` is in
-    /// order), into `next` (cleared; never past the room it has): what the audio plays if the app is busy when its time
-    /// comes. `on` / `stale`: room for a copy of what sounds.
-    pub fn peek_into(&self, until: f64, next: &mut Vec<MidiEvent>, on: &mut Vec<(u8, u8)>, stale: &mut Vec<(u8, u8)>) {
+    /// What is due by `until`, in time order, into `picked` (left in `pending`). Note-offs first at the same time; the rest
+    /// keeps the order it was queued in, so each note's articulation CCs stay right before its own note-on. Only what is due
+    /// is sorted (a roll queues all its hits at once: putting the whole queue in order held a block up for 50 ms with
+    /// twelve of them), in place: nothing is allocated on the audio thread.
+    fn pick(&mut self, until: f64) {
+        self.picked.clear();
+        self.picked.extend(self.pending.iter().enumerate().filter(|(_, (e, _))| e.t <= until).map(|(i, (e, _))| (*e, i as u32)));
+        let off = |e: &MidiEvent| e.is_note() && !e.is_on();
+        self.picked.sort_unstable_by(|(a, i), (b, j)| a.t.total_cmp(&b.t).then(off(b).cmp(&off(a))).then(i.cmp(j)));
+        // a chord bent together on one channel: each bend once, not once a note (it filled a MIDI cable)
+        let mut last = [None; 16];
+        self.picked.retain(|(e, _)| e.msg[0] & 0xF0 != 0xE0 || last[(e.msg[0] & 15) as usize].replace((e.t, e.msg)) != Some((e.t, e.msg)));
+    }
+
+    /// What `drain` would hand out up to `until` as things are, without handing it out, into `next` (cleared; never past the
+    /// room it has): what the audio plays if the app is busy when its time comes. `on` / `stale`: room for a copy of what sounds.
+    pub fn peek_into(&mut self, until: f64, next: &mut Vec<MidiEvent>, on: &mut Vec<(u8, u8)>, stale: &mut Vec<(u8, u8)>) {
         next.clear();
         if self.on_notes.len() > on.capacity() || self.stale_offs.len() > stale.capacity() { return; }
         on.clear(); on.extend_from_slice(&self.on_notes);
         stale.clear(); stale.extend_from_slice(&self.stale_offs);
-        for (e, _) in self.pending.iter().take_while(|(e, _)| e.t <= until) {
+        self.pick(until);
+        for (e, _) in &self.picked {
             if next.len() + 2 > next.capacity() || on.len() == on.capacity() || stale.len() == stale.capacity() { return; }
             due_of(*e, on, stale, next);
         }
@@ -1159,6 +1372,8 @@ impl Player {
     /// The step being heard right now, if playing: read off the run's bars and the tempo timeline.
     pub fn now_playing(&self, now: f64) -> Option<StepEvent> {
         if !self.playing { return None; }
+        // (what nobody asked for yet isn't heard: the audio starting again, a host that suspended the plugin)
+        let now = if self.drained > self.segs.first()?.t { now.min(self.drained.max(self.asked) + STANDS) } else { now };
         let x = self.pos_at(now);
         if x < -1e-9 { return None; }
         let b = self.bars.iter().rev().find(|b| time_of(b.at) <= x + 1e-9).or(self.bars.front())?;
@@ -1168,7 +1383,7 @@ impl Player {
         let sf = step.max(from);
         let rp = at + sf - from;
         Some(StepEvent { t: self.time_at(rp), slot: b.slot, step: step as usize, pre: rp < self.pre_steps - 1e-9,
-            pre_left: (self.pre_steps - rp).max(0.0), from: sf, cap: (step + 1.0).min(end) })
+            pre_left: (self.pre_steps - rp).max(0.0), from: sf, cap: (step + 1.0).min(end), x: p.min((step + 1.0).min(end) - 1e-3).max(sf) })
     }
 
 
@@ -1198,9 +1413,16 @@ fn hit_plan(n: &Note, d: f64, sd: f64) -> (i32, f64, f64) {
         Some(each) => ((((d / each) - 1e-6).ceil().max(1.0)) as i32, each),
         None => { let h = n.fx_val(FxKind::Ret).unwrap_or(1).max(1); (h, d / h as f64) }
     };
-    let len = if hits > 1 { (each * 0.8).min(each - 0.001).max(0.0005) } else { d.max(0.03) };
+    let len = if hits > 1 { hit_len(each) } else { d.max(0.03) };
     (hits, each, len)
 }
+/// A note this late (seconds) and over already isn't struck any more.
+pub(crate) const TOO_LATE: f64 = 0.03;
+/// How far past what was handed out the playhead may go (seconds) before it stands and waits (a busy app: what `Transport::skip`
+/// plays meanwhile).
+const STANDS: f64 = 0.1;
+/// How long a hit sounds, the next one `each` seconds after it.
+fn hit_len(each: f64) -> f64 { (each * 0.8).min(each - 0.001).max(0.0005) }
 
 /// The velocity (0–100) of hit `h` of `hits`: a roll swells up to the note's velocity.
 fn hit_vel(n: &Note, h: i32, hits: i32) -> i32 {

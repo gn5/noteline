@@ -172,6 +172,6 @@ fn autosaves_on_start_and_quit() {
     }
     assert_eq!(count(), library::KEEP_AUTOSAVES);
     assert!(!dir.join("2026-11-21 10.00.00 start demo.song").exists(), "the oldest went first");
-    let listed = library::list(&root, &root, library::Sort::Name);
+    let listed = library::list(&root, &root, library::Sort::Name, &mut Default::default());
     assert!(listed.iter().any(|e| e.kind == library::EntryKind::Folder && e.name == library::AUTOSAVES));
 }

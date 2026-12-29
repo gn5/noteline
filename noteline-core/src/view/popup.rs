@@ -27,7 +27,7 @@ pub(super) fn draw_grid_box(c: &mut Canvas, title: &str, rows: &[(&str, usize)],
     let h = 30.0 + rows.len() as f32 * ch + 26.0;
     let x = x_of(w);
     let top = (y - 30.0 - cur.0 as f32 * ch - ch / 2.0).clamp(12.0, H as f32 - 50.0 - h);
-    c.rect(x, top, w, h, col::BG);
+    c.bar(x, top, w, h, col::BG);
     c.stroke_rect(x, top, w, h, col::BOX_DIM);
     c.text(title, x + 14.0, top + 14.0, Face::R12, col::DIM, Align::Left);
     for (r, &(row_name, n)) in rows.iter().enumerate() {
@@ -36,7 +36,7 @@ pub(super) fn draw_grid_box(c: &mut Canvas, title: &str, rows: &[(&str, usize)],
         for ci in 0..n {
             let cx = x + lw + ci as f32 * cw;
             let on = (r, ci) == cur;
-            if on { c.rect_a(cx, ry + 2.0, cw - 6.0, ch - 4.0, col::CYAN, 0.15); c.stroke_rect(cx, ry + 2.0, cw - 6.0, ch - 4.0, col::CYAN); }
+            if on { c.bar_a(cx, ry + 2.0, cw - 6.0, ch - 4.0, col::CYAN, 0.15); c.stroke_rect(cx, ry + 2.0, cw - 6.0, ch - 4.0, col::CYAN); }
             cell(c, (r, ci), cx, ry, on);
         }
     }
@@ -130,12 +130,16 @@ pub fn popup(app: &App) -> Option<Popup> {
                 (TrkField::Sound, None) if app.shell.sound_on => {          // the built-in sounds, then the Audio Units
                     let mut items: Vec<(String, String)> = SOUNDS.iter().map(|s| (s.to_string(), String::new())).collect();
                     items.extend(app.shell.au_instruments.iter().map(|(_, n)| (n.clone(), "Audio Unit".to_string())));
-                    Some(Popup { tabs: vec![], tab: 0, title: "SOUND".into(), items, cur: app.sound_choice(app.trk.cur) })
+                    let cur = app.sound_choice(app.trk.cur);
+                    if cur == items.len() { items.extend(app.chain(t.ch).and_then(|c| c.first()).map(|p| (p.name.clone(), "not installed here".to_string()))); }
+                    Some(Popup { tabs: vec![], tab: 0, title: "SOUND".into(), items, cur })
                 }
                 (TrkField::Fx, None) => {
                     let mut items = vec![("none".to_string(), String::new())];
                     items.extend(app.shell.au_effects.iter().map(|(_, n)| (n.clone(), String::new())));
-                    Some(Popup { tabs: vec![], tab: 0, title: "AU EFFECT".into(), items, cur: app.fx_choice(app.trk.cur) })
+                    let cur = app.fx_choice(app.trk.cur);
+                    if cur == items.len() { items.extend(app.chain(t.ch).and_then(|c| c.iter().find(|p| !p.is_instrument())).map(|p| (p.name.clone(), "not installed here".to_string()))); }
+                    Some(Popup { tabs: vec![], tab: 0, title: "AU EFFECT".into(), items, cur })
                 }
                 _ => None,
             }
@@ -285,21 +289,21 @@ pub(super) fn draw_popup(c: &mut Canvas, p: &Popup, at: (f32, f32, f32)) {
     let x = if at.1 + 10.0 + w + c.ox <= W as f32 - 12.0 { at.1 + 10.0 } else { (at.0 - 10.0 - w).max(12.0 - c.ox) };   // on a page, x is right of the strip (c.ox)
     let row_y = |i: usize| -> f32 { (hi - 1 - i) as f32 * ROW };          // upwards: the last one on top
     let top = (at.2 - 26.0 - th - row_y(p.cur) - ROW / 2.0).clamp(12.0, H as f32 - 50.0 - h);
-    c.rect(x, top, w, h, col::BG);
+    c.bar(x, top, w, h, col::BG);
     c.stroke_rect(x, top, w, h, col::BOX_DIM);
     c.text(&title, x + 14.0, top + 14.0, Face::R12, col::DIM, Align::Left);
     for (i, t) in p.tabs.iter().enumerate() {
         let (tw, (dx, r)) = (tab_ws[i], tab_at[i]);
         let (tx, ty) = (x + dx, top + 25.0 + 26.0 * r as f32);
         let on = i == p.tab;
-        if on { c.rect_a(tx, ty, tw, 20.0, col::CYAN, 0.15); c.stroke_rect(tx, ty, tw, 20.0, col::CYAN); }
+        if on { c.bar_a(tx, ty, tw, 20.0, col::CYAN, 0.15); c.stroke_rect(tx, ty, tw, 20.0, col::CYAN); }
         c.text(t, tx + 6.0, ty + 10.0, Face::R12, if on { col::TEXT } else { col::DIM }, Align::Left);
     }
     for i in lo..hi {
         let y = top + 26.0 + th + row_y(i) + ROW / 2.0;
         let (k, d) = &p.items[i];
         let on = i == p.cur;
-        if on { c.rect_a(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN, 0.15); c.stroke_rect(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN); }
+        if on { c.bar_a(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN, 0.15); c.stroke_rect(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN); }
         let kc = if on { col::TEXT } else { col::DIM };
         if iw > 0.0 { pick_icon(c, k, x + 14.0, y, kc); }
         c.text(k, x + 14.0 + iw, y, Face::B13, kc, Align::Left);
@@ -325,14 +329,14 @@ pub(super) fn draw_pad_menu(c: &mut Canvas, app: &App) {
         let w = (nw + if aw > 0.0 { aw + 18.0 } else { 0.0 } + 28.0 + if items.iter().any(|i| matches!(i, crate::pad::Item::Sub(..))) { 16.0 } else { 0.0 }).max(c.measure(title, Face::R12) + 28.0);
         let h = items.len() as f32 * ROW + 34.0;
         let t = top.min(H as f32 - 50.0 - h).max(12.0);
-        c.rect(x, t, w, h, col::BG);
+        c.bar(x, t, w, h, col::BG);
         c.stroke_rect(x, t, w, h, col::BOX_DIM);
         c.text(title, x + 14.0, t + 14.0, Face::R12, col::DIM, Align::Left);
         for (i, it) in items.iter().enumerate() {
             let y = t + 26.0 + i as f32 * ROW + ROW / 2.0;
             let on = i == *cur;
             if on {
-                c.rect_a(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN, if deepest { 0.15 } else { 0.07 });
+                c.bar_a(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN, if deepest { 0.15 } else { 0.07 });
                 if deepest { c.stroke_rect(x + 4.0, y - ROW / 2.0, w - 8.0, ROW, col::CYAN); }
             }
             let kc = if on { col::TEXT } else { col::DIM };
@@ -360,7 +364,7 @@ pub(super) fn draw_pad_cross(c: &mut Canvas, app: &App) {
     c.rect_a(0.0, 0.0, W as f32, H as f32, col::BG, 0.72);
     let tw = c.measure(&title, Face::B13) + 28.0;
     let (bw, bh) = (tw.max(70.0), 30.0);
-    c.rect(cx - bw / 2.0, cy - bh / 2.0, bw, bh, col::BG);
+    c.bar(cx - bw / 2.0, cy - bh / 2.0, bw, bh, col::BG);
     c.stroke_rect(cx - bw / 2.0, cy - bh / 2.0, bw, bh, if cr.arm.is_none() { col::CYAN } else { col::BOX_DIM });
     c.text(&title, cx, cy, Face::B13, col::TEXT, Align::Center);
     for (a, (name, items)) in arms.iter().enumerate() {
@@ -376,8 +380,8 @@ pub(super) fn draw_pad_cross(c: &mut Canvas, app: &App) {
         };
         for (i, ((x, y, w), t)) in boxes.iter().zip(items).enumerate() {
             let chosen = on && i == cr.idx;
-            c.rect(*x, y - IH / 2.0, *w, IH, col::BG);
-            if chosen { c.rect_a(*x, y - IH / 2.0, *w, IH, col::CYAN, 0.18); c.stroke_rect(*x, y - IH / 2.0, *w, IH, col::CYAN); }
+            c.bar(*x, y - IH / 2.0, *w, IH, col::BG);
+            if chosen { c.bar_a(*x, y - IH / 2.0, *w, IH, col::CYAN, 0.18); c.stroke_rect(*x, y - IH / 2.0, *w, IH, col::CYAN); }
             else { c.stroke_rect(*x, y - IH / 2.0, *w, IH, if on { col::BOX_DIM } else { 0x262626 }); }
             c.text(t, x + w / 2.0, *y, Face::B13, if chosen { col::TEXT } else if on { col::DIM } else { 0x505050 }, Align::Center);
         }

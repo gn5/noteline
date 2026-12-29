@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.0
+
+A quieter screen, notes as symbols, tighter timing, and a long search for bugs.
+
+**New look**
+
+- Symbols: SIGNS on the PLAY line (the small moon box) writes notes as symbols instead of numbers. The degree is a coloured
+  shape, its octave an arch or a bowl beside it, its velocity a small galaxy. A legend shows them all while the cursor is on SIGNS.
+- Minimal: F+H (pad: RB + R3) leaves only the pattern, and the sequence as dots. No headers, no messages, no piano.
+- The pattern is lighter. Beats are green triangles down the left, a note's length shows only where it is cut, and the cursor
+  is four green corners. Every track keeps its full colours wherever the cursor is; muted ones are dimmed.
+- Struck notes leave a faint smear of colour, chords are joined by a thread of stars, and a soft light rises over the
+  piano keys that sound.
+- The piano strip has light and black keys. When stopped, filled keys sound now and outlined ones are on the cursor's
+  line (in play mode, what comes next), each with its track's number.
+
+**Timing and speed**
+
+- A key, a pad button or a MIDI keyboard played through to a port sounds 5 to 10 ms sooner.
+- Rolled chords and retriggers played by hand are even from the first note, and many at once no longer make the sound drop out.
+- Tempo changes are exact: what is sounding keeps its place and its length in the song, on steep ramps too. Rolls, echoes,
+  LFOs and Audio Unit delays set to notes follow a tempo column.
+- With Bluetooth headphones, the page turns when the next bar is heard, not before.
+- The app opens at once however long the undo history is, big song folders show at once, and long songs edit faster.
+- In the plugin, the song stays with the host through tempo ramps, short loops and pauses.
+
+**Fixed**
+
+- No stuck notes: a pedal held when you stop, notes held over the end lock, and notes held while the audio output changes
+  are let go.
+- Repeats and jumps keep their place when you add or remove bars while playing.
+- Fewer clicks: a repeated multisample note, a note let go inside its loop, a tempo change under the echoes.
+- One damaged sample can't silence the sound any more, and a multisample that was missing plays once its files are there.
+- Headphones plugged in while the app is open are noticed.
+- EWI: a breath column at zero is silent, and a held key no longer hangs under a phrase that goes round.
+- With MIDI OUT TIMING below 0, a note played by hand on a key the song just struck is no longer cut.
+- The tracks page names a plugin that isn't installed here (its list of sounds could crash).
+- Failed saves are told on every page but the minimal screen, and a settings file that can't be read is kept beside the new one.
+- And many smaller ones: about seventy fixes in all.
+
 ## 0.2.0
 
 Meter per bar, sounds for wind controllers, and fixes. The source of 0.1.0 didn't build; this one does.

@@ -62,7 +62,7 @@ impl App {
         // the help page waits for the new key of a remap: the key as it is on the keyboard
         if (self.help.open && matches!(self.help.mode, HelpMode::Waiting(_)) && !m.cmd) || m.cmd {
             if m.cmd && k == Key::Y { if !repeat && !self.sess.open { self.last_key_at = now; self.redo(); self.update_dirty(); } return; }   // Cmd+Y: redo, no Shift
-            if !m.cmd { self.input.raw_down(k); }
+            if !m.cmd && !repeat { self.input.raw_down(k); }   // (one held since before repeats: it goes up as it went down)
             return self.act_down(Act::of(k), m, repeat, now);
         }
         let k = self.keys.logical(k);
@@ -165,6 +165,11 @@ impl App {
         if self.sess.open { return self.sess_logical(k, repeat, now); }
         if k == Key::S && self.phys_held(Key::F) && !self.phys_held(Key::S) {   // F+S: the sessions
             if !repeat { self.toggle_sessions(now); }
+            return;
+        }
+        if k == Key::H && self.phys_held(Key::F) && !self.help.open {   // F+H: only the sequence and the pattern, or all of the screen
+            self.input.mods_used();
+            if !repeat { self.toggle_minimal(now); }
             return;
         }
         if matches!(k, Key::S | Key::A | Key::F | Key::V) {
@@ -310,6 +315,8 @@ impl App {
     fn logical_up_inner(&mut self, k: Key) {
         if self.sess.open && k == Key::V { let now = self.last_key_at; self.sess_key_up(Act::MoveCol, now); }   // (edit, velocity: `act_up_on`)
         if let Some(tapped) = self.input.mod_up(k) {
+            // (a tap is a key of its own, and happens now: not when the key before it was pressed)
+            if tapped { self.last_key_at = self.last_key_at.max(self.up_at); }
             let now = self.last_key_at;
             let scrolled = k == Key::F && self.perf_at.back.take().is_some_and(|b| b.1);
             match k {
@@ -387,7 +394,7 @@ impl App {
         }
         if k == Act::Edit { self.files_rename_done(); self.trk.name = None; self.snd.before = None; }
         if self.edit_group == Some(k) { self.edit_group = None; }
-        if k == Act::Hear && self.snd.note.take().is_some() { self.player.release_key(self.last_key_at); }   // the SOUNDS page's test note
+        if k == Act::Hear && self.snd.note.take().is_some() { self.player.release_key(self.up_at.max(self.last_key_at)); }   // the SOUNDS page's test note
         if k == Act::Hear { self.rig_hear_off(); }
     }
 

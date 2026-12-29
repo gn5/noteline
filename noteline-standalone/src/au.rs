@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use noteline_core::aufx;
@@ -209,8 +209,24 @@ pub fn list(ty: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Where an effect reads its input: the stage before it.
-pub(crate) struct Src { l: *const f32, r: *const f32 }
+/// Where an effect reads its input: the stage before it; and the song's tempo and beat (f64 bits), for a unit that asks
+/// (`tempo`: a delay timed in notes).
+pub(crate) struct Src { l: *const f32, r: *const f32, bpm: AtomicU64, beat: AtomicU64 }
+impl Src {
+    fn new() -> Src { Src { l: std::ptr::null(), r: std::ptr::null(), bpm: AtomicU64::new(120f64.to_bits()), beat: AtomicU64::new(0) } }
+}
+
+/// What `AudioUnitSetProperty(kAudioUnitProperty_HostCallbacks)` takes: who to ask for the beat and the tempo (the bar and
+/// the transport aren't told).
+#[repr(C)]
+struct HostCallbacks { user: *mut c_void, beat: unsafe extern "C" fn(*mut c_void, *mut f64, *mut f64) -> i32, bar: *const c_void, transport: *const c_void, transport2: *const c_void }
+const PROP_HOST_CALLBACKS: u32 = 27;
+unsafe extern "C" fn tempo(user: *mut c_void, beat: *mut f64, bpm: *mut f64) -> i32 {
+    let Some(s) = (user as *const Src).as_ref() else { return -1 };
+    if !beat.is_null() { *beat = f64::from_bits(s.beat.load(Ordering::Relaxed)); }
+    if !bpm.is_null() { *bpm = f64::from_bits(s.bpm.load(Ordering::Relaxed)); }
+    0
+}
 
 /// A setting: its name, id and range.
 struct Param { name: String, id: u32, min: f32, max: f32, default: f32,
@@ -247,7 +263,7 @@ impl Unit {
         let mut au = std::ptr::null_mut();
         if AudioComponentInstanceNew(c, &mut au) != 0 || au.is_null() { return Err(format!("{id}: would not open")); }
         let instrument = parts[0] == "aumu";
-        let mut u = Unit { r: Remote { au, params: Default::default() }, src: Box::new(Src { l: std::ptr::null(), r: std::ptr::null() }) };
+        let mut u = Unit { r: Remote { au, params: Default::default() }, src: Box::new(Src::new()) };
         let fmt = Asbd { sample_rate: sr, format_id: fourcc("lpcm"), format_flags: 1 | 8 | 32, bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4, channels_per_frame: 2, bits_per_channel: 32, reserved: 0 };
         let size = std::mem::size_of::<Asbd>() as u32;
         if AudioUnitSetProperty(au, PROP_STREAM_FORMAT, OUTPUT, 0, &fmt as *const _ as *const c_void, size) != 0 { return Err(format!("{id}: no stereo float output")); }
@@ -257,6 +273,9 @@ impl Unit {
             AudioUnitSetProperty(au, PROP_RENDER_CALLBACK, INPUT, 0, &cb as *const _ as *const c_void, std::mem::size_of::<RenderCallback>() as u32);
         }
         AudioUnitSetProperty(au, PROP_MAX_FRAMES, GLOBAL, 0, &MAX_FRAMES as *const u32 as *const c_void, 4);
+        // (it was never told: a delay in notes went at the plugin's own tempo)
+        let host = HostCallbacks { user: &*u.src as *const Src as *mut c_void, beat: tempo, bar: std::ptr::null(), transport: std::ptr::null(), transport2: std::ptr::null() };
+        AudioUnitSetProperty(au, PROP_HOST_CALLBACKS, GLOBAL, 0, &host as *const _ as *const c_void, std::mem::size_of::<HostCallbacks>() as u32);
         if AudioUnitInitialize(au) != 0 { return Err(format!("{id}: would not start")); }
         u.r.params = std::sync::Arc::new(u.param_names());
         Ok(u)
@@ -369,7 +388,7 @@ impl Drop for Unit {
     fn drop(&mut self) {
         let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
         if shown.0 == self.au as usize {
-            let src = std::mem::replace(&mut self.src, Box::new(Src { l: std::ptr::null(), r: std::ptr::null() }));
+            let src = std::mem::replace(&mut self.src, Box::new(Src::new()));
             shown.1.push(Parked { au: self.au as usize, _src: src });
             return;
         }
@@ -577,7 +596,7 @@ pub struct Rack { chains: BTreeMap<u8, Chain>, pub chs: Arc<AtomicU16>,
     /// What the app's own sound goes through while a rig has no plugins loaded
     bare: Option<Chain>,
     /// Bumped each time a chain is put in or taken out (a plugin window checks it without looking further).
-    pub gen: Arc<std::sync::atomic::AtomicU64> }
+    pub gen: Arc<AtomicU64> }
 
 impl Rack {
     /// The unit playing a channel's plugin (its slot in the chain) and its id, for its window.
@@ -593,6 +612,14 @@ impl Rack {
 
     /// Ready for the app's own sound on a rig with nothing else (nothing is allocated later).
     pub fn room(&mut self, sr: f64) { self.bare = Some(Chain::bare(sr)); }
+
+    /// The tempo and the beat of the block to come, for the units that ask.
+    pub fn at(&self, bpm: f64, beat: f64) {
+        for u in self.chains.values().flat_map(|c| &c.units) {
+            u.src.bpm.store(bpm.to_bits(), Ordering::Relaxed);
+            u.src.beat.store(beat.to_bits(), Ordering::Relaxed);
+        }
+    }
 
     /// Count a block (the SOUNDS page animates an effect's drawing only while blocks come).
     pub fn tick(&self) { if let Some(m) = &self.meters { m.au.blocks.fetch_add(1, Ordering::Relaxed); } }
@@ -1078,7 +1105,7 @@ pub fn capture_render(song: &noteline_core::model::Song, chs: &[u8], rate: u32, 
     synth.follow(&song);
     let multis = chs.iter().filter(|c| au & (1 << **c) == 0 && patches[**c as usize] == noteline_synth::Patch::Multi).filter_map(|c| song.multis.get(c).cloned()).collect();
     let n = MAX_FRAMES as usize;
-    Ok(Box::new(Capture { rack, synth, song, au, multis, al: vec![0.0; n], ar: vec![0.0; n], warm: 0 }))
+    Ok(Box::new(Capture { rack, synth, song, au, multis, al: vec![0.0; n], ar: vec![0.0; n], warm: 0, beat: 0.0 }))
 }
 
 struct Capture { rack: Rack, synth: noteline_synth::Synth, song: noteline_core::model::Song,
@@ -1086,12 +1113,16 @@ struct Capture { rack: Rack, synth: noteline_synth::Synth, song: noteline_core::
     au: u16,
     multis: Vec<String>, al: Vec<f32>, ar: Vec<f32>,
     /// frames played while getting ready (a plugin loading its samples is given a moment)
-    warm: usize }
+    warm: usize,
+    /// quarters played so far, for the units in time with the song
+    beat: f64 }
 
 impl noteline_core::capture::Render for Capture {
     fn render(&mut self, evs: &[(usize, [u8; 3])], l: &mut [f32], r: &mut [f32]) {
         l.fill(0.0);
         r.fill(0.0);
+        self.rack.at(self.song.bpm, self.beat);
+        self.beat += l.len() as f64 / self.synth.sample_rate() as f64 * self.song.bpm / 60.0;
         let n = l.len().min(self.al.len());
         let (al, ar) = (&mut self.al[..n], &mut self.ar[..n]);
         al.fill(0.0);
@@ -1149,5 +1180,45 @@ pub fn mix_law() {
             let (a, b, c2) = (fit(&l, &x, 24), fit(&l, &x, 128), fit(&r, &rx, 24));
             println!("  mix {m:.3}: dry {:.4} (left out {:.0} dB; over 128: {:.4}, {:.0} dB) right {:.4} ({:.0} dB)   sin law {:.4}", a.0, a.1, b.0, b.1, c2.0, c2.1, (m * std::f32::consts::FRAC_PI_2).cos());
         }
+    }
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+    /// A unit that asks for the tempo gets the song's: Valhalla Supermassive's first echo, set to a note, comes at that note
+    /// (needs the plugin: run with `--ignored`).
+    #[test]
+    #[ignore]
+    fn a_synced_delay_follows_the_songs_tempo() {
+        let echo = |bpm: f64| unsafe {
+            let u = Unit::new("aufx:sMas:oDin", 48000.0).expect("Supermassive installed");
+            for (k, v) in [("DelaySync", 0.5f32), ("Mix", 1.0), ("Feedback", 0.0), ("DelayWarp", 0.0), ("Density", 0.0), ("ModDepth", 0.0)] { u.set(k, v); }
+            let mut c = Chain::bare(48000.0);
+            c.units = vec![u];
+            c.spec = vec![Plug { id: "aufx:sMas:oDin".into(), ..Plug::default() }];
+            let mut rack = Rack::default();
+            rack.chains.insert(0, c);
+            let mut out = vec![];
+            for b in 0..1100 {
+                let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+                if b == 600 { l[..48].fill(0.9); r[..48].fill(0.9); }           // (some silence first: the settings glide)
+                rack.at(bpm, b as f64 * 256.0 / 48000.0 * bpm / 60.0);
+                rack.chains.get_mut(&0).unwrap().run(&mut l, &mut r, None, 0);
+                if b >= 600 { out.extend(l); }
+            }
+            out.iter().enumerate().skip(2400).max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0 as f64 / 48000.0
+        };
+        let (slow, fast) = (echo(60.0), echo(120.0));
+        assert!((slow / fast - 2.0).abs() < 0.02, "the echo at {slow} s at 60 bpm, {fast} at 120");
+    }
+    /// What it is told: the block's tempo and beat.
+    #[test]
+    fn a_unit_asks_for_the_tempo() {
+        let s = Src { l: std::ptr::null(), r: std::ptr::null(), bpm: AtomicU64::new(92f64.to_bits()), beat: AtomicU64::new(3.5f64.to_bits()) };
+        let (mut b, mut t) = (0.0, 0.0);
+        assert_eq!(unsafe { tempo(&s as *const Src as *mut c_void, &mut b, &mut t) }, 0);
+        assert_eq!((b, t), (3.5, 92.0));
+        assert_eq!(unsafe { tempo(&s as *const Src as *mut c_void, std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
     }
 }

@@ -13,7 +13,7 @@
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use crate::app::App;
-use crate::player::{MidiEvent, Player, LOOKAHEAD};
+use crate::player::{MidiEvent, Player, LOOKAHEAD, TOO_LATE};
 
 /// A lock an audio callback may wait for, but not for long: whoever holds it needs it only a moment (a key, a frame's
 /// drawing calls, a plugin's setting), so trying for `budget` nearly always gets it, where giving up at once costs a
@@ -117,6 +117,15 @@ impl Heard {
 pub struct Transport<D: Copy> {
     host_playing: bool,
     expect_ppq: Option<f64>,
+    /// The tempo it last told: over blocks played without the app it was between this and the one it tells next.
+    tempo: f64,
+    /// The run the host started and the quarter note it started at: where the host is now says where the run should be.
+    from_ppq: Option<(u32, f64)>,
+    /// When the first of the blocks played without the app since the last one with it began.
+    busy_from: Option<f64>,
+    /// Up to when those blocks handed out what was known, and up to when it was (the last block's `STANDBY`).
+    busy_to: f64,
+    known: f64,
     seen_loads: u64,
     /// Seconds of blocks played without the app (its lock was busy): the host moved on by them.
     skipped: f64,
@@ -155,7 +164,7 @@ impl<D: Copy> Transport<D> {
     pub fn rhythm(&self) -> impl Iterator<Item = &MidiEvent> { self.beside.iter().flat_map(|b| b.here.iter().map(|e| &e.0)) }
     fn alone() -> Self {
         let room = 4096;
-        Transport { host_playing: false, expect_ppq: None, seen_loads: 0, skipped: 0.0,
+        Transport { host_playing: false, expect_ppq: None, tempo: 120.0, from_ppq: None, busy_from: None, busy_to: f64::NEG_INFINITY, known: f64::NEG_INFINITY, seen_loads: 0, skipped: 0.0,
             carry: Vec::with_capacity(room), spare: Vec::with_capacity(room), due: Vec::with_capacity(room),
             next: Vec::with_capacity(room), played: Vec::with_capacity(room), keys: [Vec::with_capacity(512), Vec::with_capacity(512)], told: Heard::new(), sent: Heard::new(),
             here: Vec::with_capacity(room), out: Vec::with_capacity(room), beside: None, beside_out: false }
@@ -172,6 +181,8 @@ impl<D: Copy> Transport<D> {
     /// changed meanwhile (a key) comes with the next block.
     pub fn skip(&mut self, t0: f64, t1: f64, half: f64, early: f64, mut sound: impl FnMut(&MidiEvent) -> Option<D>) {
         self.skipped(t1 - t0);
+        self.busy_from.get_or_insert(t0);
+        self.busy_to = (t1 - half + early).min(self.known);
         self.here.clear(); self.out.clear();
         let until = t1 - half;
         self.carry_due(until);
@@ -184,6 +195,32 @@ impl<D: Copy> Transport<D> {
         if let Some(b) = self.beside.as_mut() { b.skip(t0, t1 + if self.beside_out { early } else { 0.0 }, half, 0.0, here); }
         self.beside_to_out();
     }
+    /// Whether the host simply goes on in a block `secs` long that has to be played without the app: `skip` can play it.
+    /// Else (it stopped, started, jumped, loops back in it) what was known beforehand is wrong: `hush`.
+    pub fn goes_on(&self, h: Option<&HostPos>, secs: f64) -> bool {
+        let Some(h) = h else { return !self.host_playing };
+        if h.playing != self.host_playing { return false; }
+        let bpm = h.tempo.filter(|t| *t > 0.0).unwrap_or(self.tempo);
+        let beat = 60.0 / bpm;
+        match (h.playing, h.ppq, self.expect_ppq) {
+            (true, Some(p), Some(e)) => self.off_by(p - e, self.skipped, bpm) <= 0.01 && !h.cycle.is_some_and(|(_, c1)| p < c1 && p + secs / beat > c1),
+            _ => true,
+        }
+    }
+    /// How far (quarter notes) a host that moved on by `moved` is from where `secs` seconds took it: anywhere between the tempo
+    /// it told last and `bpm`, which it tells now, is where they did (its tempo ramps: a busy app looked like a jump, and
+    /// every note sounding was cut).
+    fn off_by(&self, moved: f64, secs: f64, bpm: f64) -> f64 {
+        let (a, b) = (secs * self.tempo.min(bpm) / 60.0, secs * self.tempo.max(bpm) / 60.0);
+        // (it may have gone up and come down again meanwhile: a third of a quarter note a second is no jump, `steer` puts it right)
+        ((a - moved).max(moved - b) - secs * 0.3).max(0.0)
+    }
+    /// A block of `secs` with nothing in it: its events come with the next one.
+    pub fn hush(&mut self, secs: f64) {
+        self.skipped(secs);
+        self.here.clear(); self.out.clear();
+        if let Some(b) = self.beside.as_mut() { b.here.clear(); b.out.clear(); }
+    }
     /// A shell without sound: the chain's events go out with the song's.
     fn beside_to_out(&mut self) {
         let Some(b) = self.beside.as_mut().filter(|_| self.beside_out) else { return };
@@ -195,7 +232,13 @@ impl<D: Copy> Transport<D> {
 
     /// An event to where it goes: MIDI out (as early as asked), here (due by `until`), or here in a later block.
     /// A key struck while it is on is let go first.
-    fn hand(&mut self, e: MidiEvent, to: Option<D>, until: f64) {
+    /// (What was handed out ahead on the same key, for a later moment, comes first: an ENTER note put before it was let go at once
+    /// by the other's note-off.)
+    fn hand(&mut self, mut e: MidiEvent, to: Option<D>, until: f64) {
+        if to.is_some() && e.is_note() {
+            let same = |o: &&(MidiEvent, D)| o.0.is_note() && o.0.msg[0] & 15 == e.msg[0] & 15 && o.0.msg[1] == e.msg[1];
+            e.t = self.here.iter().chain(&self.carry).filter(same).fold(e.t, |t, o| t.max(o.0.t));
+        }
         if e.is_on() && self.sent.on[(e.msg[0] & 15) as usize] & 1 << (e.msg[1] & 127) != 0 { self.hand(MidiEvent::off(e.t, e.msg[0] & 15, e.msg[1]), to, until); }
         self.sent.note(&e);
         match to {
@@ -224,8 +267,21 @@ impl<D: Copy> Transport<D> {
         if let Some(l) = lead { app.player.lead = l; }
         self.here.clear(); self.out.clear();
         let until = t1 - half;
+        // nobody asked for blocks for a while: a run of our own waited (a host's goes by the host's position)
+        if !self.host_playing {
+            let by = app.player.waited(t0 - self.skipped);
+            if by > 0.0 { if let Some(p) = app.rhythm_player().filter(|p| p.playing) { p.go_on_later(by); } }
+        }
+        // what blocks without the app handed out is out: a tempo turned meanwhile counts from after it (it took back and
+        // struck again what MIDI OUT TIMING had sent ahead)
+        if self.busy_from.is_some() {
+            app.player.handed_out(self.busy_to);
+            if let Some(p) = app.rhythm_player() { p.handed_out(self.busy_to); }
+        }
         let wrap = match host { Some(h) => self.follow(app, h, t0, t1), None => { self.skipped = 0.0; None } };
-        app.update(t0);
+        // (the clock on the wall now: a lead is what it takes from there to the end of this block, `lead` in the shells)
+        let seen = lead.map_or(t0, |l| (t1 + 0.003 + early - l).min(t0));
+        app.update_seen(t0, seen);
         app.player.schedule_ahead(&app.song, t0, t1 + early - t0 + LOOKAHEAD);
         app.rhythm_along(t0, t1 + early - t0 + LOOKAHEAD);
         let mut due = std::mem::take(&mut self.due);
@@ -234,17 +290,26 @@ impl<D: Copy> Transport<D> {
         let mut side = self.beside.as_mut().map(|b| std::mem::take(&mut b.due)).unwrap_or_default();
         match wrap {
             // the host loops back inside this block: up to the wrap, then from the loop's start at that time
-            Some((at, c0)) => {
+            // (a loop shorter than the block: again and again)
+            Some(Wrap { mut at, to, secs }) => {
                 app.player.drain_into(at - half, &mut due);
                 if let Some(p) = app.rhythm_player() { p.drain_into(at - half, &mut side); }
                 let mut more = std::mem::take(&mut self.out);   // (empty: a spare list, so nothing is allocated)
-                host_start(app, c0, at);
-                app.update(at);
-                app.player.schedule_ahead(&app.song, at, t1 + early - at + LOOKAHEAD);
-                app.player.drain_into(until + early, &mut more);
-                due.append(&mut more);
-                app.rhythm_along(at, t1 + early - at + LOOKAHEAD);
-                if let Some(p) = app.rhythm_player() { p.drain_into(until + ahead, &mut more); side.append(&mut more); }
+                loop {
+                    let next = at + secs;
+                    let last = next >= t1 - 1e-9;
+                    let (end, side_end) = if last { (until + early, until + ahead) } else { (next - half, next - half) };
+                    host_start(app, to, at);
+                    self.from_ppq = Some((app.player.run_id(), to));
+                    app.update(at);
+                    app.player.schedule_ahead(&app.song, at, t1 + early - at + LOOKAHEAD);
+                    app.player.drain_into(end, &mut more);
+                    due.append(&mut more);
+                    app.rhythm_along(at, t1 + early - at + LOOKAHEAD);
+                    if let Some(p) = app.rhythm_player() { p.drain_into(side_end, &mut more); side.append(&mut more); }
+                    if last { break; }
+                    at = next;
+                }
                 self.out = more;
             }
             None => {
@@ -252,19 +317,33 @@ impl<D: Copy> Transport<D> {
                 if let Some(p) = app.rhythm_player() { p.drain_into(until + ahead, &mut side); }
             }
         }
-        self.give(&mut app.player, due, until, early, sound);
+        self.give(&mut app.player, due, t0, until, early, sound);
         if let (Some(p), Some(b)) = (app.rhythm_player(), self.beside.as_mut()) {
             b.here.clear(); b.out.clear();
             // (by MIDI everything drained goes now, as the song's does)
-            b.give(p, side, until + ahead, 0.0, here);
+            b.give(p, side, t0, until + ahead, 0.0, here);
             self.beside_to_out();
         }
     }
     /// What the player handed out (`due`) to where it goes, less what `skip` played of it already, and what comes after it
     /// kept for a block without the app.
-    fn give(&mut self, player: &mut Player, mut due: Vec<MidiEvent>, until: f64, early: f64, mut sound: impl FnMut(&MidiEvent) -> Option<D>) {
+    fn give(&mut self, player: &mut Player, mut due: Vec<MidiEvent>, t0: f64, until: f64, early: f64, mut sound: impl FnMut(&MidiEvent) -> Option<D>) {
         // what earlier blocks drained ahead first (it is earlier), then this block's
         self.carry_due(until);
+        // the app was busy for longer than what was known beforehand: a hit that was over before this block is not struck now
+        // (it was a burst of them, all at once)
+        if let Some(from) = self.busy_from.take() {
+            let mut i = 0;
+            while i < due.len() {
+                let e = due[i];
+                let over = e.is_on() && e.t >= from && e.t < t0 - TOO_LATE && !self.played.iter().any(|p| p.t == e.t && p.msg == e.msg);
+                let key = |o: &MidiEvent| o.is_note() && o.msg[0] & 15 == e.msg[0] & 15 && o.msg[1] == e.msg[1];
+                match due[i + 1..].iter().position(key).map(|j| i + 1 + j).filter(|j| over && !due[*j].is_on() && due[*j].t < t0 + 0.001) {
+                    Some(j) => { due.remove(j); due.remove(i); }
+                    None => i += 1,
+                }
+            }
+        }
         // what blocks without the app played already (`skip`) isn't played again
         for e in &due { self.told.note(e); }
         // (what changed meanwhile comes after what was played on the same key or bend, never sorted in before it)
@@ -292,7 +371,8 @@ impl<D: Copy> Transport<D> {
         self.in_order();
         self.due = due;
         let [on, stale] = &mut self.keys;
-        player.peek_into(until + early + STANDBY, &mut self.next, on, stale);
+        self.known = until + early + STANDBY;
+        player.peek_into(self.known, &mut self.next, on, stale);
     }
 
     /// What earlier blocks drained ahead and is due by `until` → `here`, the rest kept.
@@ -307,40 +387,56 @@ impl<D: Copy> Transport<D> {
 
     /// Follow the host's transport: tempo, start / stop / jumps, a count-in, a song loaded meanwhile, a loop wrapping
     /// in this block (returned: when, and to which quarter note).
-    fn follow(&mut self, app: &mut App, h: &HostPos, t0: f64, t1: f64) -> Option<(f64, f64)> {
+    fn follow(&mut self, app: &mut App, h: &HostPos, t0: f64, t1: f64) -> Option<Wrap> {
         let skipped = std::mem::take(&mut self.skipped);
         // a song loaded (state, editor) stopped the player: start again from where the host is
         if app.shell.loads != self.seen_loads { self.seen_loads = app.shell.loads; self.host_playing = false; self.expect_ppq = None; }
         // the host's tempo as it is (the 20–300 of the bpm field is for playing on our own)
         if let Some(t) = h.tempo.filter(|t| *t > 0.0) { app.song.bpm = t.clamp(1.0, 999.0); }
         let beat = 60.0 / app.song.bpm;
-        // blocks skipped while the app was busy: the host moved on by them, so they are no jump
-        if let Some(e) = self.expect_ppq.as_mut() { *e += skipped / beat; }
         let qn = (t1 - t0) / beat;                                   // quarter notes in this block
         let mut wrap = None;
         if let (true, Some(p), Some((c0, c1))) = (h.playing, h.ppq, h.cycle) {
-            if c1 > c0 + 1e-6 && p < c1 - 1e-9 && p + qn > c1 + 1e-9 { wrap = Some((t0 + (c1 - p) * beat, c0)); }
+            // (a loop shorter than a 64th can't be one)
+            if c1 > c0 + 1.0 / 16.0 - 1e-9 && p < c1 - 1e-9 && p + qn > c1 + 1e-9 { wrap = Some(Wrap { at: t0 + (c1 - p) * beat, to: c0, secs: (c1 - c0) * beat }); }
         }
-        let jumped = match (h.ppq, self.expect_ppq) { (Some(p), Some(e)) => (p - e).abs() > 0.01, _ => false };
+        // (blocks skipped while the app was busy: the host moved on by them, so they are no jump)
+        let jumped = match (h.ppq, self.expect_ppq) { (Some(p), Some(e)) => self.off_by(p - e, skipped, app.song.bpm) > 0.01, _ => false };
+        self.tempo = app.song.bpm;
+        // where the host says it is, not only how fast it goes: the run it started is put right as soon as it is a hair off
+        if let (true, true, false, Some(p), Some((run, from))) = (h.playing, self.host_playing, jumped, h.ppq, self.from_ppq) {
+            if app.player.playing && app.player.run_id() == run {
+                let dx = (p - from) * 4.0 - app.player.pos_at(t0);
+                if dx.abs() * beat / 4.0 > STEER { app.player.steer(&app.song, t0, dx); }
+            }
+        }
         let mut on = h.playing;
         if h.playing && (!self.host_playing || jumped) {
             match h.ppq {
                 // a count-in (before the song's start): nothing yet; the song starts where the host reaches 0
-                Some(p) if p < 0.0 => { let at = t0 - p * beat; if at < t1 { host_start(app, 0.0, at); } else { app.player.stop(t0); on = false; } }
+                // (a note held by ENTER sounds on through it)
+                Some(p) if p < 0.0 => { let at = t0 - p * beat; if at < t1 { host_start(app, 0.0, at); } else { if app.player.playing { app.player.stop(t0); } on = false; } }
                 p => host_start(app, p.unwrap_or(0.0), t0),
             }
+            self.from_ppq = h.ppq.filter(|_| on).map(|p| (app.player.run_id(), p.max(0.0)));
         } else if !h.playing && self.host_playing {
             app.player.stop(t0);
         }
         self.host_playing = on;
-        self.expect_ppq = match (h.playing, h.ppq, wrap, h.cycle) {
-            (true, Some(p), Some((_, c0)), Some((_, c1))) => Some(c0 + p + qn - c1),
+        self.expect_ppq = match (h.playing, h.ppq, &wrap, h.cycle) {
+            (true, Some(p), Some(_), Some((c0, c1))) => Some(c0 + (p + qn - c1) % (c1 - c0)),
             (true, Some(p), _, _) => Some(p + qn),
             _ => None,
         };
         wrap
     }
 }
+
+/// The host's loop goes back inside a block: when, to which quarter note, and how long the loop is (seconds).
+struct Wrap { at: f64, to: f64, secs: f64 }
+
+/// How far (seconds) the run may be from where the host says it is.
+const STEER: f64 = 0.00005;
 
 /// Start the player where the host's transport is (quarter notes from the song's start, counted in the song's
 /// meter: the host's bars are the song's), at `at`.
@@ -349,12 +445,25 @@ pub fn host_start(app: &mut App, beats: f64, at: f64) {
     if !song.one_meter() {
         // bars in their own meters (2026-12-18): the host's quarter notes walked bar by bar in the order they play
         let (mut n, mut left) = (0u64, beats.max(0.0));
-        loop {
-            let b = song.slot_beats(app.player.place_for_bar(song, n).0) as f64;
-            if left < b - 1e-6 || n >= 1 << 20 { break; }
-            left -= b; n += 1;
+        let mut there = None;
+        if song.loop_range.is_none() && song.has_marks() {
+            // the song's repeats followed once through, not from the top again for each bar (2.5 ms on a long song)
+            let (bars, all) = song.walk().fold((0u64, 0.0), |(k, b), (s, _)| (k + 1, b + song.slot_beats(s) as f64));
+            let rounds = ((left + 1e-6) / all.max(1.0)).floor();
+            (n, left) = (rounds as u64 * bars, (left - rounds * all).max(0.0));
+            for (s, r) in song.walk() {
+                let b = song.slot_beats(s) as f64;
+                if left < b - 1e-6 { there = Some((s, r)); break; }
+                left -= b; n += 1;
+            }
+        } else {
+            loop {
+                let b = song.slot_beats(app.player.place_for_bar(song, n).0) as f64;
+                if left < b - 1e-6 || n >= 1 << 20 { break; }
+                left -= b; n += 1;
+            }
         }
-        let (slot, route) = app.player.place_for_bar(song, n);
+        let (slot, route) = there.unwrap_or_else(|| app.player.place_for_bar(song, n));
         app.player.set_start_route(route);
         app.player.host_bar = Some(n);
         app.player.start_at(&app.song, slot, left.max(0.0) * 4.0, at);
@@ -371,9 +480,10 @@ pub fn host_start(app: &mut App, beats: f64, at: f64) {
 
 /// MIDI out waiting for its time: in time order (a note-off before a note-on at the same time), each sent at its
 /// time + the offset (MIDI OUT TIMING), never stamped before one sent earlier (the offset changed while playing: a
-/// note-on would overtake the note-off before it).
+/// note-on would overtake the note-off before it): by channel, so a key played now doesn't wait behind the song's notes of
+/// other channels, handed over ahead.
 #[derive(Default)]
-pub struct OutQueue { queue: Vec<MidiEvent>, last: f64 }
+pub struct OutQueue { queue: Vec<MidiEvent>, last: [f64; 16] }
 
 impl OutQueue {
     pub fn push(&mut self, e: MidiEvent) { self.queue.push(e); }
@@ -393,13 +503,14 @@ impl OutQueue {
         }
     }
     /// Hand over everything due by `now + ahead` (a port that holds messages takes them `ahead` early): `send(time,
-    /// msg)`, time = its own + `off`, never before the last one sent.
+    /// msg)`, time = its own + `off`, never before the last one sent on its channel.
     pub fn take(&mut self, now: f64, off: f64, ahead: f64, mut send: impl FnMut(f64, [u8; 3])) {
         self.sort();
         let k = self.queue.iter().take_while(|e| e.t + off <= now + ahead).count();
         for e in self.queue.drain(..k) {
-            let at = (e.t + off).max(self.last);
-            self.last = at;
+            let last = &mut self.last[(e.msg[0] & 15) as usize];
+            let at = (e.t + off).max(*last);
+            *last = at;
             send(at, e.msg);
         }
     }

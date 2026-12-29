@@ -72,7 +72,7 @@ impl Leaps {
                     if half_way { self.up = None; } else { self.let_go(t, out); self.strike(t, m, out); }
                 } else if let Some(w) = wait.of(n.abs_diff(was), moving) {
                     let from = *self.from.get_or_insert(t);
-                    self.held = Some(Held { note: n, vel: m[2], due: (t + w).min(from + wait.most()) });
+                    self.held = Some(Held { note: n, vel: m[2], due: (t + w).min(from + wait.most()).max(t) });
                     if self.up.is_some() { self.up = Some(None); }
                 } else { self.over(t, m, out); }
             }
@@ -81,6 +81,8 @@ impl Leaps {
                     // half way, and gone again
                     self.held = None;
                     if self.up.is_some() { self.up = Some(Some(t + GRACE)); } else { self.from = None; }
+                    // (struck before too, and sounding under the newest one: no other note-off comes for it)
+                    if self.on >> n & 1 == 1 { self.on &= !(1 << n); out(t, m); }
                 } else if self.heard == Some(n) && wait.any() {
                     self.up = Some(self.held.is_none().then_some(t + GRACE));
                 } else if !wait.any() || self.on >> n & 1 == 1 {
@@ -247,6 +249,41 @@ mod tests {
                 if m[0] == 0x90 { assert!(on.insert(m[1]), "{got:?}"); } else { assert!(on.remove(&m[1]), "{got:?}"); }
             }
             assert_eq!(on.into_iter().collect::<Vec<_>>(), down.into_iter().collect::<Vec<_>>());
+        }
+    }
+    /// A key held on the instrument while a phrase goes round has its note struck twice: the second one waits and is gone again
+    /// (half way), and that note-off is the only one the first will get (2026-12-28: it hung).
+    #[test]
+    fn a_note_that_sounds_and_waits_again_is_let_go_with_it() {
+        let evs = [(0.0, 76, true), (100.0, 61, true), (200.0, 76, true), (203.0, 76, false), (300.0, 61, false)];
+        assert_eq!(play(&evs, W), [(0.0, 76, true), (108.0, 61, true), (203.0, 76, false), (302.0, 61, false)]);
+    }
+    /// Several keys at a time, struck again while down, the waits changed: once every key is up nothing sounds.
+    #[test]
+    fn nothing_hangs_with_several_keys_down() {
+        let mut x = 11u32;
+        let mut r = |n: u32| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x % n };
+        for round in 0..5000 {
+            let (mut l, mut got, mut came, mut t) = (Leaps::default(), vec![], vec![], 0.0);
+            let mut wait = [W, BOTH, MOVING][r(3) as usize];
+            for k in 0..60 {
+                t += [0.0, 0.0005, 0.003, 0.02, 0.1][r(5) as usize];
+                if r(15) == 0 { wait = [OFF, BOTH, W, MOVING][r(4) as usize]; }
+                // (the end: every key up)
+                let m = if k >= 52 { [0x80, 60 + 3 * (k - 52), 0] } else { [if r(2) == 0 { 0x90 } else { 0x80 }, 60 + 3 * r(8) as u8, 100] };
+                came.push((t, m));
+                l.hear(t, m, wait, &mut |t, m| got.push((t, m)));
+                if r(4) == 0 { l.clock = t; l.run(t + 0.0027, wait, &mut |t, m| got.push((t, m))); t += 0.0027; }
+            }
+            l.clock = t;
+            l.run(t + 1.0, wait, &mut |t, m| got.push((t, m)));
+            let (mut on, mut at) = (std::collections::BTreeSet::new(), 0.0);
+            for (t, m) in &got {
+                assert!(*t >= at - 1e-9, "in order: {got:?}");
+                at = *t;
+                if m[0] == 0x90 { on.insert(m[1]); } else { on.remove(&m[1]); }
+            }
+            assert!(on.is_empty(), "round {round}: {on:?} left on\n{came:?}\n{got:?}");
         }
     }
 }

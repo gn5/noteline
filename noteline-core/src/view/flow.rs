@@ -22,9 +22,9 @@ fn wire_ink(gc: Color, peak: f32) -> Color {
 /// A dotted outline: a place a block could go.
 fn dotted(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, colour: Color) {
     let mut t = 0.0;
-    while t < w { c.rect(x + t, y, 3.0f32.min(w - t), 1.0, colour); c.rect(x + t, y + h - 1.0, 3.0f32.min(w - t), 1.0, colour); t += 7.0; }
+    while t < w { c.bar(x + t, y, 3.0f32.min(w - t), 1.0, colour); c.bar(x + t, y + h - 1.0, 3.0f32.min(w - t), 1.0, colour); t += 7.0; }
     let mut t = 0.0;
-    while t < h { c.rect(x, y + t, 1.0, 3.0f32.min(h - t), colour); c.rect(x + w - 1.0, y + t, 1.0, 3.0f32.min(h - t), colour); t += 7.0; }
+    while t < h { c.bar(x, y + t, 1.0, 3.0f32.min(h - t), colour); c.bar(x + w - 1.0, y + t, 1.0, 3.0f32.min(h - t), colour); t += 7.0; }
 }
 
 /// A wire through these points, an arrowhead at its end.
@@ -129,12 +129,12 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
             let colour = col::TRACK[*c2 as usize % 16];
             let pk = crate::sound::meter(&app.shell.meters, *c2);
             wire(c, &[(X0 - 2.0, y), (bus, y)], wire_ink(colour, pk), false);
-            c.rect(X0, y - 5.0, 3.0, 10.0, colour);
+            c.bar(X0, y - 5.0, 3.0, 10.0, colour);
             let label = if *n2 == crate::sound::AU { inst_name(app, *c2) } else { n2.to_uppercase() };
             c.text(&label, X0 + 10.0, y, Face::B11, col::DIM, Align::Left);
             let db = if pk > 1e-6 { 20.0 * pk.log10() } else { -120.0 };
-            c.rect(X0 + 110.0, y - 1.5, 60.0, 3.0, col::GUIDE);
-            c.rect(X0 + 110.0, y - 1.5, 60.0 * ((db + 48.0) / 48.0).clamp(0.0, 1.0), 3.0, colour);
+            c.bar(X0 + 110.0, y - 1.5, 60.0, 3.0, col::GUIDE);
+            c.bar(X0 + 110.0, y - 1.5, 60.0 * ((db + 48.0) / 48.0).clamp(0.0, 1.0), 3.0, colour);
             let ps2 = app.params_of(*c2, n2);
             if let Some(q) = ps2.iter().find(|q| q.key == "reverb") {
                 c.text(&format!("send {}", q.show(crate::sound::value(&app.song, *c2, n2, q))), X0 + 186.0, y, Face::R12, col::DIM, Align::Left);
@@ -158,8 +158,8 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
     let peak = crate::sound::meter(&app.shell.meters, MASTER_CH);
     let db = if peak > 1e-6 { 20.0 * peak.log10() } else { -120.0 };
     c.text("OUT", x + 28.0, my - 8.0, Face::B11, col::DIM, Align::Left);
-    c.rect(x + 28.0, my + 2.0, 40.0, 3.0, col::GUIDE);
-    c.rect(x + 28.0, my + 2.0, 40.0 * ((db + 48.0) / 48.0).clamp(0.0, 1.0), 3.0, if db > 0.0 { col::MUTE } else { mc });
+    c.bar(x + 28.0, my + 2.0, 40.0, 3.0, col::GUIDE);
+    c.bar(x + 28.0, my + 2.0, 40.0 * ((db + 48.0) / 48.0).clamp(0.0, 1.0), 3.0, if db > 0.0 { col::MUTE } else { mc });
 
     // ----- the lanes' names -----
     let lane_name = |c: &mut Canvas, y: f32, t: &str, sub: &str| {
@@ -207,7 +207,7 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
                     _ => unreachable!(),
                 };
                 let colour = match p.item { Item::Drum(k) => DRUM_COLORS[k], _ => bc };
-                c.rect(p.x, p.y, p.w, p.h, col::BG);
+                c.bar(p.x, p.y, p.w, p.h, col::BG);
                 if on { c.disc(p.x + 5.0, p.cy(), 3.0, colour); } else { c.ring(p.x + 5.0, p.cy(), 2.8, 1.0, col::BOX_DIM); }
                 c.text(&label, p.x + 13.0, p.cy(), Face::B11, if on { col::TEXT } else { col::DIM }, Align::Left);
                 // what the main oscillator plays
@@ -226,7 +226,7 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
                     c.text(why, p.x + 7.0, p.y + p.h - 9.0, Face::R12, col::BOX_DIM, Align::Left);
                 } else {
                     if on {
-                        c.rect(p.x, p.y, p.w, p.h, dark(bc, 0.14));
+                        c.bar(p.x, p.y, p.w, p.h, dark(bc, 0.14));
                         c.stroke_rect(p.x, p.y, p.w, p.h, dark(bc, 0.8));
                     } else {
                         c.stroke_rect(p.x, p.y, p.w, p.h, col::BOX_DIM);
@@ -257,7 +257,7 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
             c.text(&t.join(" "), right_x, p.y + 11.0, Face::B9, col::FX, Align::Right);
         }
         if here {
-            if app.is_held(Act::Edit) { c.rect_a(p.x - 3.0, p.y - 3.0, p.w + 6.0, p.h + 6.0, col::CYAN, 0.12); }
+            if app.is_held(Act::Edit) { c.bar_a(p.x - 3.0, p.y - 3.0, p.w + 6.0, p.h + 6.0, col::CYAN, 0.12); }
             c.stroke_rect(p.x - 3.0, p.y - 3.0, p.w + 6.0, p.h + 6.0, col::CYAN);
         }
     }
@@ -278,13 +278,13 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
                 if x + BW > right(c) { break; }
                 let Some(pl) = app.chain(cch).and_then(|c| c.get(s)) else { continue };
                 let out = crate::sound::AuLive::get(&app.shell.meters.au, cch, s)[1];
-                c.rect(x, y + 6.0, BW, BH, col::BG);
+                c.bar(x, y + 6.0, BW, BH, col::BG);
                 c.stroke_rect(x, y + 6.0, BW, BH, if pl.bypass { col::BOX_DIM } else { bc });
                 let name = clip_text(c, &pl.name.strip_prefix("Valhalla").unwrap_or(&pl.name).to_uppercase(), Face::B11, BW - 12.0);
                 c.text(&name, x + 6.0, y + 18.0, Face::B11, if pl.bypass { col::DIM } else { col::TEXT }, Align::Left);
                 c.text(if pl.bypass { "off" } else { "on" }, x + 6.0, y + 38.0, Face::R12, col::DIM, Align::Left);
                 let lv = if out <= 1e-6 { 0.0 } else { ((20.0 * out.log10() + 60.0) / 60.0).clamp(0.0, 1.0) };
-                c.rect(x + 4.0, y + 6.0 + BH - 5.0, (BW - 8.0) * lv, 2.0, bc);
+                c.bar(x + 4.0, y + 6.0 + BH - 5.0, (BW - 8.0) * lv, 2.0, bc);
                 x += BW + GAP;
             }
             x += 20.0;
@@ -318,7 +318,7 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
     let (pw, ph) = (2.0 * crate::flow::BW + GAP + 120.0, if kind.is_some() { 150.0 } else { 56.0 });
     let px = (p.x + p.w / 2.0 - pw / 2.0).clamp(X0 - 6.0, right(c) - pw);
     let py = if p.y + p.h + 8.0 + ph <= crate::sound::SND_BOTTOM { p.y + p.h + 8.0 } else { p.y - 8.0 - ph };
-    c.rect(px, py, pw, ph, col::BG);
+    c.bar(px, py, pw, ph, col::BG);
     c.stroke_rect(px, py, pw, ph, col::BOX_DIM);
     c.text(&label, px + 12.0, py + 14.0, Face::B12, bc, Align::Left);
     if let Some(kind) = kind {
@@ -334,7 +334,7 @@ pub(super) fn draw_flow(c: &mut Canvas, app: &App, ch: u8, params: &[SoundParam]
         let vw = c.measure(&q.show(v), Face::B13);
         c.text(&format!("was {}  →", q.show(was)), sx + sw - vw - 10.0, sy, Face::R12, viz::GHOST, Align::Right);
     }
-    c.rect(sx, sy + 11.0, sw, 1.0, col::GUIDE);
-    c.rect(sx, sy + 10.5, sw * q.place(v), 2.0, bc);
-    c.rect(sx + sw * q.place(q.default) - 0.5, sy + 8.0, 1.0, 6.0, col::BOX_DIM);
+    c.bar(sx, sy + 11.0, sw, 1.0, col::GUIDE);
+    c.bar(sx, sy + 10.5, sw * q.place(v), 2.0, bc);
+    c.bar(sx + sw * q.place(q.default) - 0.5, sy + 8.0, 1.0, 6.0, col::BOX_DIM);
 }

@@ -60,7 +60,17 @@ fn autosave(a: &App, when: &str) {
 type Rigs = [noteline_core::rig::Rig; noteline_core::rig::RIGS];
 #[cfg(feature = "sound")]
 fn read_rigs() -> Rigs {
-    std::array::from_fn(|k| std::fs::read_to_string(library::default_root().join(noteline_core::rig::KINDS[k].file)).ok().and_then(|t| noteline_core::rig::Rig::from_text(&t)).unwrap_or_default())
+    std::array::from_fn(|k| {
+        let p = library::default_root().join(noteline_core::rig::KINDS[k].file);
+        let Ok(t) = std::fs::read_to_string(&p) else { return Default::default() };
+        noteline_core::rig::Rig::from_text(&t).unwrap_or_else(|| { set_aside(&p); Default::default() })
+    })
+}
+/// A file this build can't read (a newer one wrote it) copied beside itself as "<name>.unread", before it is written over.
+fn set_aside(p: &std::path::Path) {
+    let mut to = p.as_os_str().to_owned();
+    to.push(".unread");
+    let _ = std::fs::copy(p, to);
 }
 /// The built-in sounds (the SOUNDS page), then what the EWI and the SL88 play (kept beside the songs, not in them): in that order,
 /// as the EWI may play one of them and must sound before any key is pressed.
@@ -134,6 +144,9 @@ impl Standalone {
             s.changed = false;
             s.keep();
             s.rows = config::Engine::rows(&s);                // another device: its rates and buffers
+            // a plugin's window open: its settings into the song before the audio, and its unit, start again
+            #[cfg(feature = "sound")]
+            if engine.audio_restarts(&s) { let r = engine.audio.as_ref().map(|a| a.rack()); auwin::close(&self.app, r.as_ref(), true); }
             engine.apply(&mut s);
             a = self.app.lock().unwrap_or_else(|e| e.into_inner());
             a.setup = Some(s);
@@ -166,12 +179,17 @@ impl Standalone {
         if due >= self.look_at.get() {
             self.look_at.set(due + 0.5);
             self.write_notes();
-            let news = self.engine.lock().unwrap_or_else(|e| e.into_inner()).plugged();
+            let (news, outs) = { let mut e = self.engine.lock().unwrap_or_else(|e| e.into_inner()); (e.plugged(), e.outs_moved()) };
+            // the output device or the MIDI port in use went, or the one chosen is back
+            if outs {
+                if let Some(s) = self.app.lock().unwrap_or_else(|e| e.into_inner()).setup.as_mut() { s.changed = true; }
+                self.setup();
+            }
             if let Some((came, gone)) = news {
                 let mut a = self.app.lock().unwrap_or_else(|e| e.into_inner());
                 let what = [(came, "plugged in"), (gone, "unplugged")].iter().filter(|(v, _)| !v.is_empty()).map(|(v, w)| format!("{} {w}", v.join(", "))).collect::<Vec<_>>().join(" · ");
                 if std::env::var_os("NOTELINE_TRACE").is_some() { eprintln!("MIDI in: {what}"); }
-                if !what.is_empty() { a.ms_msg = Some((due, what)); }
+                if !what.is_empty() { a.ms_msg = Some((a.last_key_at, what)); }    // (shown until the next key)
                 if let Some(s) = a.setup.as_mut() { s.changed = true; }
                 a.shell.redraw.set(true);
                 drop(a);
@@ -277,8 +295,10 @@ fn main() {
         a.setup = Some(s);
     }
     if let Ok(text) = std::fs::read_to_string(session_path()) {
-        let step = |id: u64| std::fs::read_to_string(steps_dir().join(id.to_string())).ok();
-        if !a.restore_session(&text, 0.0, &step) { eprintln!("could not read {}; starting with the demo song", session_path().display()); }
+        // the undo steps stay on disk until undo comes to them
+        let there: HashSet<u64> = std::fs::read_dir(steps_dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        let read = |id: u64| std::fs::read_to_string(steps_dir().join(id.to_string())).ok();
+        if !a.restore_session_later(&text, 0.0, &|id| there.contains(&id), Box::new(read)) { eprintln!("could not read {}; starting with the demo song", session_path().display()); set_aside(&session_path()); }
     }
     if first { a.start_tour(); let _ = std::fs::write(&welcome, ""); }
     autosave(&a, "start");
@@ -342,7 +362,7 @@ fn main() {
         e.follow_cursor(&a);
     }
     println!("MIDI and audio: the SETUP page (F+8). Press / in the window for keys.");
-    let (audio_on, live) = { let e = engine.lock().unwrap_or_else(|e| e.into_inner()); (e.audio_on.clone(), e.live.clone()) };
+    let (audio_on, restarting, live) = { let e = engine.lock().unwrap_or_else(|e| e.into_inner()); (e.audio_on.clone(), e.restarting.clone(), e.live.clone()) };
 
     let running = Arc::new(AtomicBool::new(true));
     let timing = engine.lock().unwrap_or_else(|e| e.into_inner()).timing.clone();
@@ -375,7 +395,7 @@ fn main() {
                 let t = clock.elapsed().as_secs_f64();
                 let off = timing.midi_offset.load(Ordering::Relaxed) as f64 * 1e-6;
                 let ahead = if conn.as_ref().is_some_and(|c| c.schedules()) { 0.010 } else { 0.0 };
-                if audio_on.load(Ordering::Relaxed) {
+                if audio_on.load(Ordering::Acquire) || restarting.load(Ordering::Acquire) {
                     // what the audio callback queued for MIDI out (a block or more ahead)
                     queue.extend(outbox.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
                 } else {
@@ -395,6 +415,7 @@ fn main() {
                     timing.stats.midi(due - t);
                     batch.push((timing.host.host(due), msg));   // its exact time, even if handed over a few µs after it
                 });
+                batch.sort_by_key(|m| m.0);                       // (in time order over the channels: a packet list has to be)
                 if !batch.is_empty() { if let Some(c) = conn.as_ref() { c.send(&batch); } }
                 if trace && traced.elapsed().as_secs_f64() >= 2.0 { eprintln!("{}", timing.stats.take()); traced = Instant::now(); }
                 // sleep until the next message is due (at most 1 ms: new ones may come)

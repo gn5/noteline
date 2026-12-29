@@ -343,6 +343,20 @@ fn main() {
     assert_eq!(s.app.player.sent_notes().iter().filter(|n| n.0 != 9).count(), 5);
     s.save("hold");
 
+    // SIGNS on the PLAY line: the showcase playing in symbols; and the legend while the cursor is on the field
+    let mut s = Shot::new(Song::showcase());
+    s.app.signs = true;
+    s.play(5.0);
+    s.save("signs");
+    s.app.minimal = true;
+    s.save("minimal");
+    s.app.minimal = false;
+    let mut s = Shot::new(Song::two_five_one());
+    s.app.signs = true;
+    s.app.go_to(noteline_core::app::Area::Play);
+    s.app.seq_field = Some(noteline_core::app::Field::Signs);
+    s.save("signs_legend");
+
     // CUE: the same song waiting on its second bar (the EWI's thumb plate gave the cue), and SETUP with two instruments plugged in
     s.app.toggle_play(s.now);
     s.app.player.cue.set_on(true);

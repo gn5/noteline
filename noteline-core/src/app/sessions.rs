@@ -124,11 +124,11 @@ impl App {
             (None, None) => { self.sess.msg = format!("{} can't be read", held.name()); return false; }
         };
         let text = format!("{}\nfile {}\n{}\nsong\n{song}", "tracker-session 1", path.display(), head.split_once('\n').map_or("", |h| h.1));
-        let (bpm, ids, paper, sort) = (self.song.bpm, self.next_id.get(), self.paper, self.files.sort);
+        let (bpm, ids, paper, sort, minimal) = (self.song.bpm, self.next_id.get(), self.paper, self.files.sort, self.minimal);
         let (vals, on) = (self.cap.vals.clone(), std::mem::take(&mut self.cap.on));
         let ok = self.restore_session(&text, now, &|_| None);
         // what isn't the session's: the look, the files page's order, the SAMPLE page, the ids of undo steps
-        self.paper = paper; self.files.sort = sort; self.cap.vals = vals; self.cap.on = on;
+        self.paper = paper; self.minimal = minimal; self.files.sort = sort; self.cap.vals = vals; self.cap.on = on;
         self.next_id.set(ids.max(self.next_id.get()));
         if !ok { self.sess.msg = format!("{} can't be read", held.name()); return false; }
         if !self.shell.bpm_editable { self.song.bpm = bpm; }                       // the host sets the tempo

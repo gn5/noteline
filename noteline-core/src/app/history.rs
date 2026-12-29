@@ -38,7 +38,7 @@ impl App {
     pub(super) fn commit(&mut self, before: Snapshot, hold: Option<Act>) {
         if same_but_mute(&self.song, &before.song) { return; }
         if hold.is_none() || hold != self.edit_group {
-            self.undo.push(before);
+            self.undo.push(Step::Here(Box::new(before)));
             if self.undo.len() > UNDO_MAX { self.undo.remove(0); }
         }
         self.edit_group = hold;
@@ -58,17 +58,21 @@ impl App {
     /// (a column taken out drops the places on it).
     pub(super) fn columns_moved(&mut self, at: &dyn Fn(usize) -> Option<usize>) {
         self.player.columns_moved(at);
-        self.perf_moved(|(s, v, t)| Some((s, at(v)?, t)));
+        self.perf_moved(|(s, v, t)| Some((s, at(v)?, t)), &|s| Some(s));
     }
     /// Play mode's places (Y's trail, what X plays again) moved by `at` (None: that place is gone).
-    fn perf_moved(&mut self, at: impl Fn(super::perform::Spot) -> Option<super::perform::Spot>) {
+    fn perf_moved(&mut self, at: impl Fn(super::perform::Spot) -> Option<super::perform::Spot>, slot: &dyn Fn(usize) -> Option<usize>) {
         let p = &mut self.perf_at;
+        p.route.remap(slot);
+        for (_, r) in &mut p.trail { r.remap(slot); }
         p.trail = std::mem::take(&mut p.trail).into_iter().filter_map(|(spot, r)| Some((at(spot)?, r))).collect();
-        p.last = p.last.and_then(|(spot, all)| Some((at(spot)?, all)));
+        p.last = p.last.take().and_then(|(spot, all, cols)| Some((at(spot)?, all, cols.into_iter().filter_map(|v| at((spot.0, v, spot.2)).map(|s| s.1)).collect())));
     }
     fn perf_slots_moved(&mut self, at: &dyn Fn(usize) -> Option<usize>) {
-        self.perf_moved(|(s, v, t)| Some((at(s)?, v, t)));
+        self.perf_moved(|(s, v, t)| Some((at(s)?, v, t)), at);
         self.perf_at.route_slot = self.perf_at.route_slot.and_then(at);
+        // (what rings in a slot that is gone stops at the next A / B)
+        for r in &mut self.perf_at.ringing { match at(r.1) { Some(s) => r.1 = s, None => (r.1, r.2, r.3) = (0, 0, 0) } }
     }
     /// The player's slots after the sequence, whatever changed it: slots put in or taken out, by the longest run of patterns
     /// the two share (`slot_map`; an edit that knows exactly how they moved has called `move_slots` already). 2026-11-26: undo
@@ -89,15 +93,33 @@ impl App {
     pub(super) fn new_id(&self) -> u64 { let i = self.next_id.get(); self.next_id.set(i + 1); i }
 
     /// The undo and redo steps by id, oldest first (the autosave writes each step once).
-    pub fn history_ids(&self) -> (Vec<u64>, Vec<u64>) { (self.undo.iter().map(|s| s.id).collect(), self.redo.iter().map(|s| s.id).collect()) }
+    pub fn history_ids(&self) -> (Vec<u64>, Vec<u64>) { (self.undo.iter().map(|s| s.id()).collect(), self.redo.iter().map(|s| s.id()).collect()) }
     /// One undo / redo step as text, by id.
     pub fn history_text(&self, id: u64) -> Option<String> { self.history_step(id).map(|s| s.text()) }
     /// One undo / redo step by id, to write later (off the app's lock: `HistoryStep::text`).
-    pub fn history_step(&self, id: u64) -> Option<HistoryStep> { self.undo.iter().chain(&self.redo).find(|s| s.id == id).cloned().map(HistoryStep) }
+    pub fn history_step(&self, id: u64) -> Option<HistoryStep> { self.step_of(self.undo.iter().chain(&self.redo).find(|s| s.id() == id)?).map(|s| HistoryStep(*s)) }
+    /// A step ready to go back to: one kept by the shell is read now. None: it can't be read any more.
+    fn step_of(&self, s: &Step) -> Option<Box<Snapshot>> {
+        match s {
+            Step::Here(s) => Some(s.clone()),
+            Step::Kept(id) => Snapshot::from_text(*id, &(self.kept.as_ref()?)(*id)?).map(Box::new),
+        }
+    }
+    /// The last step of undo (or redo), taken off to go back to. One that can't be read any more goes, with those before
+    /// it (they lead there), and the status line says so.
+    fn take_step(&mut self, redo: bool) -> Option<Box<Snapshot>> {
+        let last = if redo { self.redo.pop() } else { self.undo.pop() }?;
+        let s = match last { Step::Here(s) => Some(s), kept => self.step_of(&kept) };
+        if s.is_none() {
+            if redo { self.redo.clear() } else { self.undo.clear() }
+            self.ms_msg = Some((self.last_key_at, format!("the {} steps before this can't be read any more", if redo { "redo" } else { "undo" })));
+        }
+        s
+    }
 
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot { id: self.new_id(), song: self.song.clone(), cur_v: self.cur_v, cur_s: self.cur_s(), seq_cur: self.seq_cur, focus: self.focus, pat_anchor: self.pat_anchor,
-            locks: (self.player.lock_start, self.player.lock_end) }
+            locks: (self.player.lock_start, self.player.lock_end), row: self.rhythm_row() }
     }
     /// How many undo steps there are.
     pub fn undo_len(&self) -> usize { self.undo.len() }
@@ -106,7 +128,10 @@ impl App {
         let ms: Vec<(bool, bool)> = self.song.tracks.iter().map(|t| (t.mute, t.solo)).collect();
         self.song = s.song;
         let len = self.song.seq.len();
+        let no_locks = |a: &App| a.player.lock_start.is_none() && a.player.lock_end.is_none();
+        let none = no_locks(self);
         (self.player.lock_start, self.player.lock_end) = (s.locks.0.filter(|l| l.0 < len), s.locks.1.filter(|l| l.0 < len));
+        if none && !no_locks(self) { self.play_mode = PlayMode::Locks; }     // (they went with their slot, and the mode with them)
         if ms.len() == self.song.tracks.len() { for (t, (m, so)) in self.song.tracks.iter_mut().zip(ms) { t.mute = m; t.solo = so; } }
         else { let n = self.song.tracks.len(); self.columns_moved(&|c| (c < n).then_some(c)); }   // columns came back or went: the player's by column too (by index: an undo step doesn't say which)
         self.cur_v = s.cur_v.min(self.song.tracks.len() - 1);
@@ -114,6 +139,7 @@ impl App {
         if !self.has_area(self.area()) { self.focus = Focus::Pattern; }     // (a step kept by a build with more pages)
         self.seq_cur = s.seq_cur.min(self.song.seq.len() - 1);
         self.last_slot = self.seq_cur;
+        self.set_rhythm_row(s.row);
         self.seq_anchor = None; self.pat_anchor = s.pat_anchor.filter(|(v, _)| *v < self.song.tracks.len()); self.seq_field = None;   // the selection comes back too
         self.set_row(s.cur_s);
         self.trk.cur = if self.focus == Focus::Tracks { self.cur_v } else { self.trk.cur.min(self.song.tracks.len()) };
@@ -123,9 +149,9 @@ impl App {
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
     /// Undo and redo both put the cursor where the edit was made.
     pub fn undo(&mut self) {
-        let Some(s) = self.undo.pop() else { return };
-        self.redo.push(Snapshot { id: self.new_id(), song: self.song.clone(), locks: (self.player.lock_start, self.player.lock_end), ..s.clone() });
-        self.restore(s);
+        let Some(s) = self.take_step(false) else { return };
+        self.redo.push(Step::Here(Box::new(Snapshot { id: self.new_id(), song: self.song.clone(), locks: (self.player.lock_start, self.player.lock_end), ..(*s).clone() })));
+        self.restore(*s);
         self.edit_group = None;
     }
     /// Undo, leaving no redo step (an edit taken back to be done another way).
@@ -137,9 +163,9 @@ impl App {
         if !same_but_mute(&song, &self.song) { self.song = song; self.undo.truncate(n); }
     }
     pub fn redo(&mut self) {
-        let Some(s) = self.redo.pop() else { return };
-        self.undo.push(Snapshot { id: self.new_id(), song: self.song.clone(), locks: (self.player.lock_start, self.player.lock_end), ..s.clone() });
-        self.restore(s);
+        let Some(s) = self.take_step(true) else { return };
+        self.undo.push(Step::Here(Box::new(Snapshot { id: self.new_id(), song: self.song.clone(), locks: (self.player.lock_start, self.player.lock_end), ..(*s).clone() })));
+        self.restore(*s);
         self.edit_group = None;
     }
 }

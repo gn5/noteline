@@ -165,7 +165,7 @@ fn enter_and_previews_follow_but_not_on_drums() {
     u.key(&[], &[Key::Enter]);
     assert_eq!(u.heard(), vec![(0, 65)], "ENTER: 60 in D, three up");
     assert_eq!(u.app.sent_pitch(), Some(65), "the status line and the piano's outlined mark say what is sent");
-    assert_eq!(u.app.cursor_notes()[0].map(|(rel, abs, _)| (rel, abs)), Some((60, 65)), "the piano: degrees as written, the top quarter sent");
+    assert_eq!(u.app.cursor_notes().first().map(|n| (n.track, n.rel, n.sent)), Some((0, 60, 65)), "the piano: degrees as written, the top quarter sent");
     u.key(&[], &[Key::Space]);                                  // let the latch go
     u.app.player.drain(f64::MAX);
     u.app.cur_v = 1; u.app.set_row(0);

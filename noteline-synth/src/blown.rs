@@ -22,7 +22,7 @@ impl Blown {
     /// A block of `n` samples with its messages (each at its sample), all on the first channel; None: not its turn.
     pub fn play(&mut self, evs: &[(usize, [u8; 3])], n: usize) -> Option<(&[f32], &[f32])> {
         if !self.on {
-            if self.synth.busy() { self.synth.midi([0xB0, 120, 0]); self.synth.render(&mut self.l[..1], &mut self.r[..1]); }
+            if self.synth.busy() { self.synth.silence(); }
             return None;
         }
         let n = n.min(self.l.len());

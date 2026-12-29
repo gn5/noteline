@@ -577,6 +577,28 @@ fn random_keys_while_it_plays() {
     }
 }
 
+/// A key held on the instrument while a phrase goes round that passes by the same note on its way (LEAPS WAIT keeps it back):
+/// let go, it doesn't sound on (`random_keys_while_it_plays` met it once on a busy Mac, 2026-12-28).
+#[test]
+fn a_key_held_under_a_phrase_that_passes_by_it_is_let_go() {
+    let mut a = browser(Rig::default());
+    pick(&mut a, "silk lead");
+    a.rigs[EWI].wait = 8.0;
+    a.rigs_changed();
+    let mut b = Blown::new(SR, N);
+    let e = a.shell.rigs[EWI].clone();
+    for m in [[0xB0, 2, 100], [0x90, 76, 100]] { e.play(m); }
+    assert!(rms(&hear(&a, &mut b, 0.3)) > 1e-3);
+    e.go_round(&[(0.0, [0x90, 61, 100]), (0.1, [0x90, 76, 100]), (0.1, [0x80, 61, 0]), (0.103, [0x80, 76, 0]), (0.103, [0x90, 64, 100]), (0.3, [0x80, 64, 0])]);
+    hear(&a, &mut b, 0.4);
+    e.play([0x80, 76, 0]);
+    e.stop();
+    // (still blowing: `stop` takes the breath down)
+    e.play([0xB0, 2, 100]);
+    let left = (0..12).map(|_| rms(&hear(&a, &mut b, 1.0))).last().unwrap();
+    assert!(left < 1e-4, "still sounds ({left})");
+}
+
 /// The settings' last column is a short one: the arrows stay on what is there, and every one is reached.
 #[test]
 fn every_setting_under_the_sounds_is_reached() {

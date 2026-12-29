@@ -126,6 +126,7 @@ const PLAY: &[Item] = &[
     d("cue", &[F, Key::Y], "F+Y: each bar goes round until G or your MIDI cue"),
     d("rhythm", &[F, U], "F+U: the RHY page's chain of hits plays with the song"),
     d("paper", &[F, P], "F+P: ink on cream"),
+    d("minimal", &[F, H], "F+H: only the sequence and the pattern"),
 ];
 const SCORE: &[Item] = &[
     Item::Do { name: "staves", cmd: Cmd::Keys(&[F, W]), about: "F+W: auto, grand, treble, bass, two of either", stay: true },
@@ -160,7 +161,7 @@ const BUTTONS: &[Item] = &[
     b("VIEW+MENU", "this menu · VIEW tapped: help"),
     b("left stick", "the song: ←→ pattern ↑↓ view · Y+←→ start / end lock"),
     b("L3", "the sessions · RB+L3 undo · VIEW+L3 redo · Y+L3 hold · LB+L3 cue · R3 held + L3: quit"),
-    b("R3", "the score on / off · Y+R3 as heard / as written · VIEW+R3 the last menu, cross or combo again"),
+    b("R3", "the score on / off · Y+R3 as heard / as written · RB+R3 minimal · VIEW+R3 the last menu, cross or combo again"),
     b("A then B", "cut (hold A, tap B)"),
     b("A then X", "duplicate right after itself"),
     b("RB+B", "DIVIDE cross (LB too: lead-in)"),
@@ -180,6 +181,10 @@ pub const MENU: &[Item] = &[
     Item::Sub("MIX", MIX), Item::Sub("PLAY", PLAY), Item::Sub("SCORE", SCORE), Item::Sub("PAGES", PAGES), Item::Sub("BUTTONS", BUTTONS),
 ];
 
+/// What was held as a stick was pressed in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum StickWith { #[default] Nothing, View, Y, Lb, Rb }
+
 /// The controller's state in the app.
 #[derive(Clone, Debug, Default)]
 pub struct Pad {
@@ -188,8 +193,8 @@ pub struct Pad {
     down: Vec<(Button, Option<Key>, bool)>,
     /// View is down
     view: bool,
-    /// View was down when a stick was pressed in (its release redoes / copies then)
-    stick_view: bool,
+    /// what was down when a stick was pressed in (it says what its release does, whichever is let go first)
+    stick_with: StickWith,
     /// the D-pad direction held and when it next repeats
     rep: Option<(Button, f64)>,
     /// the command menu: the chosen entry at each open level (empty: closed)
@@ -411,7 +416,13 @@ impl App {
                 if b == Button::L3 { self.shell.quit_asked = true; }
                 return;
             }
-            self.pad.stick_view = self.pad.view;
+            let down = |b: Button| self.pad.down.iter().any(|d| d.0 == b);
+            self.pad.stick_with = if self.pad.view { StickWith::View }
+                else if self.pad.down.iter().any(|d| d.0 == Button::Y && d.1 == Some(Key::F)) { StickWith::Y }
+                else if b == Button::L3 && down(Button::LB) { StickWith::Lb }
+                else if down(Button::RB) || (b == Button::L3 && down(Button::A)) { StickWith::Rb }
+                else { StickWith::Nothing };
+            if self.pad.stick_with != StickWith::Nothing { self.consume_taps(); }     // (none of those does its tap job, nor Y its going back)
             self.pad.down.push((b, None, false));
             return;
         }
@@ -646,7 +657,7 @@ impl App {
             self.pad.share = None;
             self.last_key_at = now;
         }
-        if let Some(k) = key { self.logical_up(k); }
+        if let Some(k) = key { self.came_up(now); self.logical_up(k); }
         if b == Button::A && key == Some(Key::D) {
             // the edit step: A let go on a note it made or changed, the cursor goes down that many rows
             let before = self.pad.a_song.take();
@@ -659,21 +670,21 @@ impl App {
         if tap && b == Button::LT && key != Some(Key::G) { self.press(&[Key::G], now); }   // LT tapped: hear (ENTER)
         if tap && matches!(b, Button::L3 | Button::R3) {                              // the sessions · undo / redo · the score · the last action again
             let cmd = Mods { cmd: true, ..Mods::default() };
-            match (b, self.pad.stick_view) {
+            match (b, self.pad.stick_with) {
                 // Y (the extra layer) held: held chords ring on over the loop, or are struck again
-                (Button::L3, false) if self.pad.down.iter().any(|d| d.0 == Button::Y && d.1 == Some(Key::F)) => { self.consume_taps(); self.toggle_hold(now); }
+                (Button::L3, StickWith::Y) => self.toggle_hold(now),
                 // LB held: playback waits for a cue on each bar, or goes on by itself
-                (Button::L3, false) if self.pad.down.iter().any(|d| d.0 == Button::LB) => { self.consume_taps(); self.toggle_cue(now); }
+                (Button::L3, StickWith::Lb) => self.toggle_cue(now),
                 // RB held: undo (2026-12-16: it was L3 alone, the sessions now); A held too, as RB types a degree then
-                (Button::L3, false) if self.pad.down.iter().any(|d| matches!(d.0, Button::RB | Button::A)) => { self.consume_taps(); self.act_down(Key::Z, cmd, false, now) }
-                (Button::L3, false) => self.toggle_sessions(now),
-                (Button::L3, true) => { self.last_key_at = now; self.redo() }
-                // Y (the extra layer) held: the score as heard / as written (no kinds map when Y is let go)
-                (_, false) if self.pad.down.iter().any(|d| d.0 == Button::Y && d.1 == Some(Key::F)) => {
-                    self.consume_taps(); self.score_written = !self.score_written;
-                }
-                (_, false) => if self.inner.is_none() { self.score = !self.score },
-                (_, true) => if let Some(a) = self.pad.last { self.pad_do(a, now); },
+                (Button::L3, StickWith::Rb) => self.act_down(Key::Z, cmd, false, now),
+                (Button::L3, StickWith::Nothing) => self.toggle_sessions(now),
+                (Button::L3, StickWith::View) => { self.last_key_at = now; self.redo() }
+                // Y held: the score as heard / as written (no kinds map when Y is let go)
+                (_, StickWith::Y) => self.score_written = !self.score_written,
+                // RB held: only the sequence and the pattern, or all of the screen
+                (_, StickWith::Rb) => self.toggle_minimal(now),
+                (_, StickWith::View) => if let Some(a) = self.pad.last { self.pad_do(a, now); },
+                _ => if self.inner.is_none() { self.score = !self.score },
             }
             // A held: what this did is no change of A's (its release steps on only for its own)
             if let Some(s) = self.pad.a_song.as_mut() { **s = self.song.clone(); }
@@ -681,7 +692,10 @@ impl App {
     }
 
     /// The frame timer: a held D-pad repeats. Returns whether it did something (draw).
-    pub fn pad_tick(&mut self, now: f64) -> bool { self.side(|a| a.pad_tick_on(now)) }
+    pub fn pad_tick(&mut self, now: f64) -> bool {
+        if self.files.read_on() && self.focus == crate::app::Focus::Files { self.shell.redraw.set(true); }
+        self.side(|a| a.pad_tick_on(now))
+    }
     fn pad_tick_on(&mut self, now: f64) -> bool {
         if self.perf_back_held(now) { return true; }
         let Some((b, at)) = self.pad.rep else { return false };

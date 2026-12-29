@@ -29,11 +29,11 @@ impl App {
         s += &format!("dir {}\n", self.files.dir.display());
         s += &format!("dirty {}\n", self.files.dirty as u8);
         s += &format!("cursor {} {} {} {} {} {}\n", self.cur_v, self.cur_s(), self.view_slot(), self.view, area, self.trk.cur);
-        s += &format!("view {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", self.seam as u8, self.follow as u8, mode, self.pre_beats,
+        s += &format!("view {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n", self.seam as u8, self.follow as u8, mode, self.pre_beats,
                       if self.files.sort == Sort::Name { 1 } else { 0 }, self.paper as u8,
                       Layout::ALL.iter().position(|l| *l == self.layout).unwrap_or(0),
                       Advance::ALL.iter().position(|a| *a == self.advance).unwrap_or(0),
-                      Audition::ALL.iter().position(|a| *a == self.listen).unwrap_or(0), self.live_pad().step_on as u8, self.live_pad().step(), self.tick_exact as u8, self.perform as u8, self.names as u8, self.score as u8, self.score_written as u8, self.player.hold as u8, self.player.cue.on() as u8, self.ring);
+                      Audition::ALL.iter().position(|a| *a == self.listen).unwrap_or(0), self.live_pad().step_on as u8, self.live_pad().step(), self.tick_exact as u8, self.perform as u8, self.names as u8, self.score as u8, self.score_written as u8, self.player.hold as u8, self.player.cue.on() as u8, self.ring, self.signs as u8, self.minimal as u8);
         let lk = |l: Option<(usize, Tk)>| l.map_or("- -".to_string(), |(s, t)| format!("{s} {}", time_of(t)));
         s += &format!("locks {} {}\n", lk(self.player.lock_start), lk(self.player.lock_end));
         // the SOUNDS page's test notes: channel, pitch (- auto), velocity
@@ -47,7 +47,7 @@ impl App {
         let set: String = crate::capture::SETTINGS.iter().zip(&self.cap.vals).filter(|(p, v)| (**v - p.default).abs() > 1e-6).map(|(p, v)| format!(" {} {v}", p.key)).collect();
         if !set.is_empty() { s += &format!("capture{set}\n"); }
         if !self.cap.on.is_empty() { s += &format!("capturech{}\n", self.cap.on.iter().map(|c| format!(" {c}")).collect::<String>()); }
-        let ids = |v: &[Snapshot]| v.iter().map(|s| format!(" {}", s.id)).collect::<String>();
+        let ids = |v: &[Step]| v.iter().map(|s| format!(" {}", s.id())).collect::<String>();
         s += &format!("undo{}\nredo{}\nnext {}\n", ids(&self.undo), ids(&self.redo), self.next_id.get());
         Session { head: s, song: self.song.clone(), rhythm: self.rhythm_save() }
     }
@@ -76,6 +76,15 @@ impl App {
     /// Come back to a `session_text`. False (nothing changed) if it can't be read.
     /// `step(id)` gives the text of an undo / redo step (the autosave keeps each in its own file).
     pub fn restore_session(&mut self, text: &str, now: f64, step: &dyn Fn(u64) -> Option<String>) -> bool {
+        self.restore_with(text, now, &|i| step(i).and_then(|t| Snapshot::from_text(i, &t)).map(|s| Step::Here(Box::new(s))))
+    }
+    /// The same, each step read only once undo or redo comes to it: `there(id)` says which are kept, `read` gives one's text.
+    pub fn restore_session_later(&mut self, text: &str, now: f64, there: &dyn Fn(u64) -> bool, read: ReadStep) -> bool {
+        let ok = self.restore_with(text, now, &|i| there(i).then_some(Step::Kept(i)));
+        if ok { self.kept = Some(read); }
+        ok
+    }
+    fn restore_with(&mut self, text: &str, now: f64, step: &dyn Fn(u64) -> Option<Step>) -> bool {
         let Some((head, song)) = text.split_once("\nsong\n") else { return false };
         let mut lines = head.lines();
         if lines.next() != Some("tracker-session 1") { return false; }
@@ -140,6 +149,7 @@ impl App {
         self.files.saved = match on_disk { Some(t) => Song::from_text(&t), None if dirty || lost => None, None => Some(self.song.clone()) };
         self.files.dirty = self.differs_from_saved();
         if let Some(d) = dir.filter(|d| d.starts_with(&self.files.root) && d.is_dir()) { self.files.dir = d; }
+        if let Some(l) = view.get(6) { self.layout = Layout::ALL[(*l).min(3)]; }     // (first: where the cursor may be depends on it)
         if let [v, s, slot, first, area, trk] = cursor[..] {
             self.cur_v = v.min(self.song.tracks.len() - 1);
             self.seq_cur = slot.min(self.song.seq.len() - 1); self.last_slot = self.seq_cur;
@@ -151,8 +161,8 @@ impl App {
             self.scroll_cols();
         }
         // undo / redo: the steps next to now, as far back as they are all there
-        let load = |ids: &[u64]| -> Vec<Snapshot> {
-            let mut out: Vec<Snapshot> = ids.iter().rev().map_while(|i| step(*i).and_then(|t| Snapshot::from_text(*i, &t))).collect();
+        let load = |ids: &[u64]| -> Vec<Step> {
+            let mut out: Vec<Step> = ids.iter().rev().map_while(|i| step(*i)).collect();
             out.reverse();
             out
         };
@@ -164,8 +174,9 @@ impl App {
             self.layout = Layout::ALL[view.get(6).copied().unwrap_or(0).min(3)];
             self.advance = Advance::ALL[view.get(7).copied().unwrap_or(0).min(2)];
             self.listen = Audition::ALL[view.get(8).copied().unwrap_or(0).min(2)];
-            self.pad.step_on = view.get(9) == Some(&1);
-            self.pad.step = view.get(10).map_or(1, |n| (*n as u8).clamp(1, crate::pad::STEP_MAX));
+            let pad = self.live_pad_mut();                       // (the cursor may be on RHY by now: its app has the pad)
+            pad.step_on = view.get(9) == Some(&1);
+            pad.step = view.get(10).map_or(1, |n| (*n as u8).clamp(1, crate::pad::STEP_MAX));
             self.tick_exact = view.get(11) == Some(&1);
             self.perform = view.get(12) == Some(&1);
             self.names = view.get(13) == Some(&1);
@@ -174,6 +185,9 @@ impl App {
             self.player.hold = view.get(16) == Some(&1);
             self.player.cue.set_on(view.get(17) == Some(&1));
             self.ring = view.get(18).copied().filter(|r| *r < RING.len()).unwrap_or(0);
+            // (kept by a build that hadn't them: as they are)
+            if let Some(v) = view.get(19) { self.signs = *v == 1; }
+            if let Some(v) = view.get(20) { self.minimal = *v == 1; }
             self.seam = seam == 1; self.follow = follow == 1;
             self.play_mode = PlayMode::SAVED[mode.min(PlayMode::SAVED.len() - 1)];
             self.locks_settled();                                // "locks" with its locks gone: bar start

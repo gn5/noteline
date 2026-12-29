@@ -42,7 +42,7 @@ pub(super) fn multi_row(c: &mut Canvas, app: &App, ch: u8, x: f32, y: f32, vw: f
     let room = vw - c.measure("MULTI", Face::R12) - 10.0;
     let shown = super::status::clip_text(c, &shown, Face::B13, room);
     c.text(&shown, x + vw, y, Face::B13, vc, Align::Right);
-    c.rect(x, y + 11.0, vw, 1.0, colour);
+    c.bar(x, y + 11.0, vw, 1.0, colour);
 }
 
 /// The note the drawings show: the TEST line's (auto: the sound's own).
@@ -92,7 +92,7 @@ fn playheads(c: &mut Canvas, voices: &[SmpNow], z: usize, take: Option<(usize, u
         let same = take.is_none_or(|t| t == (v.layer, v.slot));
         let a = (0.35 + 0.65 * v.level.sqrt()).min(1.0) * if same { 1.0 } else { 0.45 };
         let x = r.x + v.at.clamp(0.0, 1.0) * r.w;
-        c.rect_a(x - 1.0, r.y - 3.0, 2.0, r.h + 6.0, col::CYAN, a);
+        c.bar_a(x - 1.0, r.y - 3.0, 2.0, r.h + 6.0, col::CYAN, a);
     }
 }
 
@@ -109,7 +109,7 @@ fn wave(c: &mut Canvas, peaks: &[(f32, f32)], r: Rect, colour: Color) {
     let mid = y + h / 2.0;
     let top = peaks.iter().map(|(lo, hi)| hi.abs().max(lo.abs())).fold(1e-6, f32::max);
     let bw = w / peaks.len() as f32;
-    c.rect(x, mid, w, 1.0, col::FAINT);
+    c.bar(x, mid, w, 1.0, col::FAINT);
     for (i, (lo, hi)) in peaks.iter().enumerate() {
         let (a, b) = (mid - hi / top * h / 2.0, mid - lo / top * h / 2.0);
         c.rect_a(x + i as f32 * bw, a, bw.max(1.0), (b - a).max(1.0), colour, 0.6);
@@ -131,8 +131,8 @@ fn marks(c: &mut Canvas, pt: &crate::multis::Part, frames: f64, r: Rect, loop_fi
         let band = if loop_first || is("s_move") || is("s_len") { 0.28 } else { 0.15 };
         c.rect_a(a, y, z - a, h, col::LOOP, band);
         let lw = if is("s_move") || is("s_len") { 2.0 } else { 1.0 };
-        c.rect(a, y, lw, h, col::LOOP);
-        c.rect(z - lw, y, lw, h, col::LOOP);
+        c.bar(a, y, lw, h, col::LOOP);
+        c.bar(z - lw, y, lw, h, col::LOOP);
         if pt.xf > 0.0 {
             // the crossfades, equal power: the loop's end fading out, what comes in rising
             let lw = if is("s_xfade") { 2.0 } else { 1.0 };
@@ -151,7 +151,7 @@ fn marks(c: &mut Canvas, pt: &crate::multis::Part, frames: f64, r: Rect, loop_fi
     }
     let handle = |c: &mut Canvas, hx: f32, k: &str| {
         let (lw, cl) = if is(k) { (2.0, col::CYAN) } else { (1.0, col::TEXT) };
-        c.rect(hx - lw / 2.0, y - 2.0, lw, h + 4.0, cl);
+        c.bar(hx - lw / 2.0, y - 2.0, lw, h + 4.0, cl);
         c.triangle([(hx - 3.0, y - 4.0), (hx + 3.0, y - 4.0), (hx, y)], cl);
     };
     if pt.begin > 0.0 || is("s_start") { handle(c, b, "s_start"); }
@@ -213,7 +213,7 @@ pub(super) fn sample_editor(c: &mut Canvas, app: &App, ch: u8, params: &[crate::
             let xw = (pt.xf / span) as f32 * (half - 1.0);
             c.rect_a(left.x + left.w - xw, low.y, xw, low.h, col::LOOP, if key == "s_xfade" { 0.3 } else { 0.18 });
         }
-        c.rect(low.x + half - 0.5, low.y - 3.0, 1.0, low.h + 6.0, col::LOOP);
+        c.bar(low.x + half - 0.5, low.y - 3.0, 1.0, low.h + 6.0, col::LOOP);
         c.text("loop end", left.x, low.y - 8.0, Face::R12, col::DIM, Align::Left);
         c.text("back to its start", right_r.x + right_r.w, low.y - 8.0, Face::R12, col::DIM, Align::Right);
     } else {
@@ -232,7 +232,7 @@ pub(super) fn sample_editor(c: &mut Canvas, app: &App, ch: u8, params: &[crate::
             let (y0, y1) = if key == "s_end" { (low.y, low.y + low.h) } else { (low.y + low.h, low.y) };
             c.line(x0, y0, x1, y1, 1.0, col::CYAN);
         }
-        c.rect(mx - 1.0, low.y - 3.0, 2.0, low.h + 6.0, col::CYAN);
+        c.bar(mx - 1.0, low.y - 3.0, 2.0, low.h + 6.0, col::CYAN);
         c.text(if key == "s_end" { "end, close up" } else { "start, close up" }, low.x, low.y - 8.0, Face::R12, col::DIM, Align::Left);
         if fades { c.text("a 2 ms fade: no click", x + w, low.y - 8.0, Face::R12, col::DIM, Align::Right); }
     }
@@ -260,18 +260,18 @@ fn zones(c: &mut Canvas, v: &View, r: Rect, note: Option<u8>, playing: &[SmpNow]
             let ly = y + h - (r + 1) as f32 * lh;
             let a_ = if lit { 0.9 } else if i % 2 == 0 { 0.45 } else { 0.3 };
             let now = playing.iter().any(|p| p.zone == i && p.layer == *li);
-            c.rect_a(a + 0.5, ly + 0.5, (b - a - 1.0).max(1.0), (lh - 1.0).max(1.0), if now { col::CYAN } else { colour }, a_);
+            c.bar_a(a + 0.5, ly + 0.5, (b - a - 1.0).max(1.0), (lh - 1.0).max(1.0), if now { col::CYAN } else { colour }, a_);
             // round robin: a dot per sample that takes turns (as many as fit)
-            if rr > 1 && b - a > 6.0 && lh > 5.0 { for k in 0..rr.min(((b - a - 2.0) / 3.0) as usize) { c.rect(a + 2.0 + k as f32 * 3.0, ly + 2.0, 1.5, 1.5, col::BG); } }
-            if looped { c.rect(b - 3.0, ly + 1.0, 2.0, (lh - 2.0).max(1.0), col::LOOP); }
+            if rr > 1 && b - a > 6.0 && lh > 5.0 { for k in 0..rr.min(((b - a - 2.0) / 3.0) as usize) { c.bar(a + 2.0 + k as f32 * 3.0, ly + 2.0, 1.5, 1.5, col::BG); } }
+            if looped { c.bar(b - 3.0, ly + 1.0, 2.0, (lh - 2.0).max(1.0), col::LOOP); }
         }
         let cx = kx(z.center.round() as i32) + 0.5 * w / span;
-        c.rect(cx - 0.5, y + h + 1.0, 1.0, 3.0, col::DIM);
+        c.bar(cx - 0.5, y + h + 1.0, 1.0, 3.0, col::DIM);
     }
-    if let Some(n) = note { let nx = kx(n as i32) + 0.5 * w / span; c.rect(nx - 1.0, y - 3.0, 2.0, h + 6.0, col::CYAN); }
+    if let Some(n) = note { let nx = kx(n as i32) + 0.5 * w / span; c.bar(nx - 1.0, y - 3.0, 2.0, h + 6.0, col::CYAN); }
     for o in 1..=8 {
         let cx = kx(12 * (o + 1));
-        c.rect(cx, y - 2.0, 1.0, h + 4.0, col::GUIDE);
+        c.bar(cx, y - 2.0, 1.0, h + 4.0, col::GUIDE);
         if h >= 30.0 { c.text(&format!("C{o}"), cx + 3.0, y + h + 12.0, Face::R12, col::DIM, Align::Left); }
     }
 }
@@ -311,7 +311,7 @@ fn browse_body(c: &mut Canvas, app: &App, x0: f32, colour: Color) {
         let nm = super::status::clip_text(c, name, Face::B12, pw - 40.0);
         c.text(&nm, x0, y, Face::B12, if here { col::TEXT } else { col::DIM }, Align::Left);
         c.text(&count.to_string(), x0 + pw - 6.0, y, Face::R12, col::DIM, Align::Right);
-        if here { c.rect(x0 - 8.0, y - 8.0, 3.0, 16.0, colour); }
+        if here { c.bar(x0 - 8.0, y - 8.0, 3.0, 16.0, colour); }
     }
     // INSTRUMENTS of the pack
     let ix = x0 + pw + 20.0;
@@ -330,8 +330,8 @@ fn browse_body(c: &mut Canvas, app: &App, x0: f32, colour: Color) {
     if inst.len() > rows {
         // where the list is: a thin bar
         let (bh, by) = (rows as f32 * row, top + 13.0);
-        c.rect(ix + iw + 6.0, by, 2.0, bh, col::GUIDE);
-        c.rect(ix + iw + 6.0, by + bh * f0 as f32 / inst.len() as f32, 2.0, bh * rows as f32 / inst.len() as f32, col::DIM);
+        c.bar(ix + iw + 6.0, by, 2.0, bh, col::GUIDE);
+        c.bar(ix + iw + 6.0, by + bh * f0 as f32 / inst.len() as f32, 2.0, bh * rows as f32 / inst.len() as f32, col::DIM);
     }
     // what it holds
     let dx = ix + iw + 30.0;
@@ -421,7 +421,7 @@ fn now_panel(c: &mut Canvas, app: &App, ch: u8, path: &str, v: &Arc<View>, r: Re
     // the sample, big
     let side = 300.0;
     let wr = Rect { x, y: y + 4.0, w: w - side - 24.0, h: h - 10.0 };
-    c.rect_a(wr.x, wr.y, wr.w, wr.h, col::FAINT, 0.2);
+    c.bar_a(wr.x, wr.y, wr.w, wr.h, col::FAINT, 0.2);
     let take = Take { zone: z, layer: Some(layer), slot };
     let pk = peaks(app, path, take, 0.0, f64::MAX, (wr.w / 2.0) as usize);
     let wv = &v.waves[z];
@@ -437,7 +437,7 @@ fn now_panel(c: &mut Canvas, app: &App, ch: u8, path: &str, v: &Arc<View>, r: Re
     for (i, (a, b)) in ranges.iter().enumerate() {
         let lit = i == layer;
         let (x0, x1) = (lr.x + a * lr.w, lr.x + b * lr.w);
-        c.rect_a(x0 + 0.5, lr.y, (x1 - x0 - 1.0).max(1.0), lr.h, if lit { col::CYAN } else { colour }, if lit { 0.85 } else if i % 2 == 0 { 0.35 } else { 0.22 });
+        c.bar_a(x0 + 0.5, lr.y, (x1 - x0 - 1.0).max(1.0), lr.h, if lit { col::CYAN } else { colour }, if lit { 0.85 } else if i % 2 == 0 { 0.35 } else { 0.22 });
         let label = (rank(i) + 1).to_string();
         if x1 - x0 > c.measure(&label, Face::R12) + 4.0 { c.text(&label, (x0 + x1) / 2.0, lr.y + lr.h / 2.0 + 4.0, Face::R12, if lit { col::BG } else { col::DIM }, Align::Center); }
     }
@@ -445,7 +445,7 @@ fn now_panel(c: &mut Canvas, app: &App, ch: u8, path: &str, v: &Arc<View>, r: Re
         let vx = lr.x + v.vel.clamp(0.0, 1.0) * lr.w;
         c.triangle([(vx - 4.0, lr.y + lr.h + 8.0), (vx + 4.0, lr.y + lr.h + 8.0), (vx, lr.y + lr.h + 1.0)], col::TEXT);
     }
-    if lead.is_none() { let vx = lr.x + vel * lr.w; c.rect(vx - 0.5, lr.y - 3.0, 1.0, lr.h + 6.0, col::DIM); }
+    if lead.is_none() { let vx = lr.x + vel * lr.w; c.bar(vx - 0.5, lr.y - 3.0, 1.0, lr.h + 6.0, col::DIM); }
     c.text("0", lr.x, lr.y + lr.h + 22.0, Face::R12, col::DIM, Align::Left);
     c.text("127", lr.x + lr.w, lr.y + lr.h + 22.0, Face::R12, col::DIM, Align::Right);
     // TAKES of the layer: the one playing lit
@@ -457,7 +457,7 @@ fn now_panel(c: &mut Canvas, app: &App, ch: u8, path: &str, v: &Arc<View>, r: Re
     let dw = (side / n as f32).min(28.0);
     for k in 0..n {
         let lit = lead.is_some() && k == slot;
-        c.rect_a(vx + k as f32 * dw, ty + 10.0, dw - 4.0, 14.0, if lit { col::CYAN } else { colour }, if lit { 0.9 } else { 0.3 });
+        c.bar_a(vx + k as f32 * dw, ty + 10.0, dw - 4.0, 14.0, if lit { col::CYAN } else { colour }, if lit { 0.9 } else { 0.3 });
     }
 }
 
@@ -481,7 +481,7 @@ pub(super) fn piano_overlay(c: &mut Canvas, app: &App) {
         if lo > hi { continue; }
         let on = voices.iter().any(|x| x.zone == i);
         let (a, b) = (left(lo), right(hi));
-        c.rect_a(a + 0.5, PIANO_Y - 8.0, (b - a - 1.0).max(1.0), 4.0, if on { col::CYAN } else { colour }, if on { 0.95 } else if i % 2 == 0 { 0.7 } else { 0.4 });
+        c.bar_a(a + 0.5, PIANO_Y - 8.0, (b - a - 1.0).max(1.0), 4.0, if on { col::CYAN } else { colour }, if on { 0.95 } else if i % 2 == 0 { 0.7 } else { 0.4 });
         // the recorded key: its layers stacked
         let k = z.center.round() as i32;
         if !(21..=108).contains(&k) { continue; }
@@ -491,9 +491,10 @@ pub(super) fn piano_overlay(c: &mut Canvas, app: &App) {
         let n = order.len().max(1);
         let step = (22.0 / n as f32).clamp(1.5, 4.0);
         let sw = (wk * 0.5).max(4.0);
+        if !app.paper { c.rect(kx - sw / 2.0 - 1.0, bottom - n as f32 * step - 1.0, sw + 2.0, n as f32 * step + 1.0, col::KEY_NEXT); }   // (the light keys are too near its colours)
         for (r, li) in order.iter().enumerate() {
             let lit = voices.iter().any(|x| x.zone == i && x.layer == *li);
-            c.rect_a(kx - sw / 2.0, bottom - (r + 1) as f32 * step, sw, (step - 1.0).max(1.0), if lit { col::CYAN } else { colour }, if lit { 1.0 } else { 0.8 });
+            c.bar_a(kx - sw / 2.0, bottom - (r + 1) as f32 * step, sw, (step - 1.0).max(1.0), if lit { col::CYAN } else { colour }, if lit { 1.0 } else { 0.8 });
         }
     }
 }
@@ -521,7 +522,7 @@ fn trash_dialog(c: &mut Canvas, app: &App, x0: f32) {
     let x = x0 + ((right(c) - x0 - w) / 2.0).max(0.0);
     let y = top + 40.0;
     c.rect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, col::BG);
-    c.rect_a(x, y, w, h, col::GUIDE, 1.0);
+    c.bar_a(x, y, w, h, col::GUIDE, 1.0);
     c.stroke_rect(x, y, w, h, col::DIM);
     let tx = x + 20.0;
     c.text(title, tx, y + 26.0, Face::B13, col::TEXT, Align::Left);
@@ -536,7 +537,7 @@ fn trash_dialog(c: &mut Canvas, app: &App, x0: f32) {
     for (i, (label, on)) in [("NO", !yes), ("YES", yes)].into_iter().enumerate() {
         let bx = x + w - 20.0 - (2 - i) as f32 * (bw + 12.0) + 12.0;
         let k = if i == 1 && !restoring { col::MUTE } else { col::CYAN };
-        if on { c.rect_a(bx, by, bw, bh, k, 0.25); }
+        if on { c.bar_a(bx, by, bw, bh, k, 0.25); }
         c.stroke_rect(bx, by, bw, bh, if on { k } else { col::BOX_DIM });
         c.text(label, bx + bw / 2.0, by + bh / 2.0 + 1.0, Face::B13, if on { col::TEXT } else { col::DIM }, Align::Center);
     }
